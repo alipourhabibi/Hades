@@ -3,14 +3,22 @@ package module
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
+	"connectrpc.com/connect"
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registrypbv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
+	commitdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/git/gogit"
 	"github.com/alipourhabibi/Hades/utils/log"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // --- fakes ---
@@ -18,6 +26,8 @@ import (
 type fakeModuleStorage struct {
 	modules []*registrypbv1.Module
 	err     error
+	// created is the module the last Create call was given.
+	created *registrypbv1.Module
 }
 
 func (f *fakeModuleStorage) GetModulesByRefs(_ context.Context, _ ...*registrypbv1.ModuleRef) ([]*registrypbv1.Module, error) {
@@ -35,8 +45,24 @@ func (f *fakeModuleStorage) GetModuleByOwnerAndName(_ context.Context, _, _ stri
 	return f.modules[0], f.err
 }
 
-func (f *fakeModuleStorage) Create(_ context.Context, _, _ string, _ registrypbv1.ModuleVisibility, _ registrypbv1.ModuleState, _, _, _, _ string, _ registrypbv1.LintPreset, _ bool) (*registrypbv1.Module, error) {
-	return nil, nil
+func (f *fakeModuleStorage) Create(_ context.Context, name, _ string, _ registrypbv1.ModuleVisibility, _ registrypbv1.ModuleState, _, _, _, _ string, lintPreset registrypbv1.LintPreset, breakingEnabled bool) (*registrypbv1.Module, error) {
+	f.created = &registrypbv1.Module{Id: "mod-1", Name: name, LintPreset: lintPreset, BreakingEnabled: breakingEnabled}
+	return f.created, nil
+}
+
+// fakeCommitDB accepts the seed commit. Other methods panic, since the
+// create path does not call them.
+type fakeCommitDB struct{ commitdb.Storage }
+
+func (fakeCommitDB) Create(context.Context, uuid.UUID, string, string, string, registrypbv1.DigestType, string, string, string) error {
+	return nil
+}
+
+// fakeUoW runs the function with no transaction.
+type fakeUoW struct{}
+
+func (fakeUoW) Do(ctx context.Context, fn db.TransactionFN, _ time.Duration) (interface{}, error) {
+	return fn(ctx)
 }
 
 func (f *fakeModuleStorage) Update(_ context.Context, _ *registrypbv1.UpdateModuleRequest) (*registrypbv1.Module, error) {
@@ -99,4 +125,45 @@ func TestGetModules_Success(t *testing.T) {
 	got, err := s.GetModules(ctxWithUser(testUser), []*registrypbv1.ModuleRef{{Owner: "alice", Module: "repo"}})
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
+}
+
+// breaking_enabled was a plain bool, so a client that left it out
+// made a module with the breaking check off.
+func TestCreateModuleByName_BreakingEnabledDefault(t *testing.T) {
+	cases := []struct {
+		name string
+		in   *bool
+		want bool
+	}{
+		{"unset means on", nil, true},
+		{"explicit true", proto.Bool(true), true},
+		{"explicit false", proto.Bool(false), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := &fakeModuleStorage{}
+			gitStore := gogit.New(t.TempDir())
+			s := &Server{
+				logger:          log.DefaultLogger(),
+				moduleDBStorage: ms,
+				commitDBStorage: fakeCommitDB{},
+				gitStorage:      gitStore,
+				authorization:   &fakeAuth{},
+				uow:             fakeUoW{},
+			}
+
+			resp, err := s.CreateModuleByName(ctxWithUser(testUser), connect.NewRequest(&registrypbv1.CreateModuleByNameRequest{
+				Name:            "petapis",
+				BreakingEnabled: tc.in,
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, resp.Msg.Module.BreakingEnabled)
+			require.NotNil(t, ms.created)
+			assert.Equal(t, tc.want, ms.created.BreakingEnabled, "value stored")
+
+			bufYAML, _, err := gitStore.GetFile(context.Background(), "alice/petapis", "main", "buf.yaml")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, strings.Contains(string(bufYAML), "breaking:"), "buf.yaml:\n%s", bufYAML)
+		})
+	}
 }

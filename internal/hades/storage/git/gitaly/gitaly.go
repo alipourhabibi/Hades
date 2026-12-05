@@ -3,8 +3,9 @@ package gitaly
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
-	"strings"
+	"fmt"
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
@@ -43,14 +44,6 @@ func (g *GitalyStorage) Close() error {
 	return g.svc.Close()
 }
 
-func splitPath(repoPath string) (owner, module string) {
-	parts := strings.SplitN(repoPath, "/", 2)
-	if len(parts) == 2 {
-		return parts[0], parts[1]
-	}
-	return repoPath, repoPath
-}
-
 func (g *GitalyStorage) CreateRepository(ctx context.Context, repoPath, defaultBranch string) error {
 	// The same guard gogit applies. repoPath becomes Gitaly's RelativePath, so
 	// an unvalidated module name escapes the storage layout here too.
@@ -75,7 +68,12 @@ func (g *GitalyStorage) DeleteRepository(ctx context.Context, repoPath string) e
 	if err := git.ValidateRepoPath(repoPath); err != nil {
 		return err
 	}
-	return g.repo.DeleteRepository(ctx, &registryv1.Module{Name: repoPath})
+	// A missing repository is already deleted. gogit agrees, and the crash
+	// cleanup deletes a repository that may never have been made.
+	if err := g.repo.DeleteRepository(ctx, &registryv1.Module{Name: repoPath}); err != nil && !isNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (g *GitalyStorage) PutFiles(ctx context.Context, req git.PutFilesRequest) (string, error) {
@@ -84,7 +82,40 @@ func (g *GitalyStorage) PutFiles(ctx context.Context, req git.PutFilesRequest) (
 		Username: req.AuthorName,
 		Email:    req.AuthorEmail,
 	}
+	if req.ExpectedHead == "" {
+		return g.createBranch(ctx, user, req)
+	}
 	return g.op.UserCommitFiles(ctx, user, req)
+}
+
+// createBranch makes the first commit on a branch that must not exist yet.
+//
+// Gitaly reads an empty expected_old_oid as "no check", and it rejects the
+// zero ID there. So two first commits to one branch both landed. Instead we
+// commit to a temp branch, then create the real branch with WriteRef. WriteRef
+// with the zero ID fails if the branch exists, so only one first commit wins.
+func (g *GitalyStorage) createBranch(ctx context.Context, user *identityv1.User, req git.PutFilesRequest) (string, error) {
+	tmp := "hades-tmp/" + rand.Text()
+	tmpReq := req
+	tmpReq.Branch = tmp
+	sha, err := g.op.UserCommitFiles(ctx, user, tmpReq)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		// Cleanup runs even when the request was cancelled.
+		_ = g.repo.DeleteRef(context.WithoutCancel(ctx), req.RepoPath, "refs/heads/"+tmp)
+	}()
+
+	if err := g.repo.CreateRef(ctx, req.RepoPath, "refs/heads/"+req.Branch, sha); err != nil {
+		// Do not trust the error code. If the branch is there now, someone
+		// else made it first.
+		if commits, lerr := g.ListCommits(ctx, req.RepoPath, req.Branch, 1); lerr == nil && len(commits) > 0 {
+			return "", fmt.Errorf("%w: %w", git.ErrRefMoved, err)
+		}
+		return "", fmt.Errorf("gitaly: create branch %s: %w", req.Branch, err)
+	}
+	return sha, nil
 }
 
 func (g *GitalyStorage) RollbackCommit(ctx context.Context, repoPath, branch, currentHead, previousHead string) error {
@@ -92,11 +123,10 @@ func (g *GitalyStorage) RollbackCommit(ctx context.Context, repoPath, branch, cu
 }
 
 func (g *GitalyStorage) GetFile(ctx context.Context, repoPath, ref, filePath string) ([]byte, int64, error) {
-	owner, module := splitPath(repoPath)
-	content, size, err := g.treeSvc.GetFileContent(ctx, owner, module, ref, filePath)
+	content, size, err := g.treeSvc.GetFileContent(ctx, repoPath, ref, filePath)
 	if err != nil {
-		if isNotFound(err) {
-			return nil, 0, git.ErrNotFound
+		if isTreeNotFound(err) {
+			return nil, 0, notFound(err)
 		}
 		return nil, 0, err
 	}
@@ -110,6 +140,15 @@ func isNotFound(err error) bool {
 		return true
 	}
 	return grpcCode(err) == codes.NotFound
+}
+
+// isTreeNotFound is isNotFound for the tree calls, GetFile and GetTreeEntries.
+// Gitaly answers a missing path or revision with InvalidArgument. gogit says
+// not found, so we do too. A bad gitaly config also gives InvalidArgument and
+// reads as not found here, but every other call still fails loudly.
+// Other calls do not use this: InvalidArgument there can be a real bug.
+func isTreeNotFound(err error) bool {
+	return isNotFound(err) || grpcCode(err) == codes.InvalidArgument
 }
 
 // grpcCode returns the gRPC status code carried by err, unwrapping first.
@@ -146,7 +185,7 @@ func (g *GitalyStorage) ListBlobs(ctx context.Context, repoPath, commitHash stri
 	}
 	contents, err := g.blob.ListBlobs(ctx, pbCommit)
 	if err != nil {
-		return nil, err
+		return nil, g.listBlobsError(ctx, repoPath, commitHash, err)
 	}
 	if len(contents) == 0 {
 		return nil, nil
@@ -158,6 +197,31 @@ func (g *GitalyStorage) ListBlobs(ctx context.Context, repoPath, commitHash stri
 	return files, nil
 }
 
+// listBlobsError turns a ListBlobs error into git.ErrNotFound when the
+// revision does not exist, like gogit does. Gitaly reports that case as
+// Internal, so we ask if the revision resolves. This costs one call, and only
+// on the error path. We do not match the text, because it is git's English.
+func (g *GitalyStorage) listBlobsError(ctx context.Context, repoPath, commitHash string, err error) error {
+	if isNotFound(err) {
+		return notFound(err)
+	}
+	// A cancelled or timed out request is not worth one more call.
+	if ctx.Err() != nil {
+		return err
+	}
+	commits, lerr := g.ListCommits(ctx, repoPath, commitHash, 1)
+	if errors.Is(lerr, git.ErrNotFound) || (lerr == nil && len(commits) == 0) {
+		return notFound(err)
+	}
+	return err
+}
+
+// notFound is git.ErrNotFound with gitaly's error kept inside, for a caller
+// that logs it.
+func notFound(err error) error {
+	return fmt.Errorf("%w: %w", git.ErrNotFound, err)
+}
+
 func (g *GitalyStorage) StreamBlobsToDir(ctx context.Context, repoPath, commitHash, dir string) error {
 	return g.blob.StreamBlobsToDir(ctx, &registryv1.Commit{
 		CommitHash: commitHash,
@@ -166,11 +230,10 @@ func (g *GitalyStorage) StreamBlobsToDir(ctx context.Context, repoPath, commitHa
 }
 
 func (g *GitalyStorage) GetTreeEntries(ctx context.Context, repoPath, ref, dir string) ([]*git.TreeEntry, error) {
-	owner, module := splitPath(repoPath)
-	pbEntries, err := g.treeSvc.GetTreeEntries(ctx, owner, module, ref, dir)
+	pbEntries, err := g.treeSvc.GetTreeEntries(ctx, repoPath, ref, dir)
 	if err != nil {
-		if isNotFound(err) {
-			return nil, git.ErrNotFound
+		if isTreeNotFound(err) {
+			return nil, notFound(err)
 		}
 		return nil, err
 	}
@@ -211,8 +274,7 @@ func (g *GitalyStorage) ListCommits(ctx context.Context, repoPath, ref string, l
 }
 
 func (g *GitalyStorage) GetCommitDiff(ctx context.Context, repoPath, commitHash string) ([]*git.FileDiff, error) {
-	owner, module := splitPath(repoPath)
-	gitalyDiffs, err := g.diffSvc.GetCommitDiff(ctx, owner, module, commitHash)
+	gitalyDiffs, err := g.diffSvc.GetCommitDiff(ctx, repoPath, commitHash)
 	if err != nil {
 		return nil, err
 	}

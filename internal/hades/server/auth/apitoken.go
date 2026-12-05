@@ -73,30 +73,18 @@ func (s *Server) CreateAPIToken(ctx context.Context, in *connect.Request[v1.Crea
 		expiresAt = &t
 	}
 
-	// Count live tokens before minting another one.
-	existing, err := s.apiTokenDB.ListByUserID(ctx, user.Id, maxAPITokensPerUser+1, 0)
-	if err != nil {
-		s.logger.Error("failed to count API tokens", "error", err, "procedure", "CreateAPIToken", "user_id", user.Id)
-		return nil, connerr.FromDB(err)
-	}
-	live := 0
-	now := time.Now()
-	for _, row := range existing {
-		if apiTokenStatus(row, now) == v1.APITokenStatus_API_TOKEN_STATUS_ACTIVE {
-			live++
-		}
-	}
-	if live >= maxAPITokensPerUser {
-		return nil, connerr.ResourceExhausted("maximum number of active API tokens reached; revoke one first")
-	}
-
 	fullToken, prefix, tokenHash, err := utilscrypto.GenerateAPIToken()
 	if err != nil {
 		s.logger.Error("failed to generate token", "error", err, "procedure", "CreateAPIToken", "user_id", user.Id)
 		return nil, connerr.Internal("failed to generate token")
 	}
 
-	row, err := s.apiTokenDB.Create(ctx, user.Id, in.Msg.Name, prefix, tokenHash, in.Msg.Scopes, expiresAt)
+	// The database checks the cap in the same step as the insert. A count here
+	// and an insert later let parallel requests all pass the check.
+	row, err := s.apiTokenDB.CreateWithinLimit(ctx, maxAPITokensPerUser, user.Id, in.Msg.Name, prefix, tokenHash, in.Msg.Scopes, expiresAt)
+	if errors.Is(err, apitoken.ErrLimitReached) {
+		return nil, connerr.ResourceExhausted("maximum number of active API tokens reached; revoke one first")
+	}
 	if err != nil {
 		s.logger.Error("failed to create API token", "error", err, "procedure", "CreateAPIToken", "user_id", user.Id)
 		return nil, connerr.FromDB(err)

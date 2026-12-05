@@ -225,10 +225,16 @@ func (s *Server) Login(ctx context.Context, in *connect.Request[v1.LoginRequest]
 		if maxAttempts == 0 {
 			maxAttempts = 5
 		}
-		if err := s.userStorage.IncrementFailedLogins(ctx, af.ID); err != nil {
+		// The count comes back from the increment, not from the read above.
+		// Parallel wrong passwords all read the same old count, so none of
+		// them locked the account.
+		newCount, err := s.userStorage.IncrementFailedLogins(ctx, af.ID)
+		if err != nil {
+			// Without the count we cannot tell if this attempt should lock.
+			// Fail closed, like the lock write below.
 			s.logger.Error("failed to increment failed login count", "error", err, "procedure", "Login", "user_id", af.ID)
+			return nil, connerr.Unavailable("authentication temporarily unavailable")
 		}
-		newCount := af.FailedLoginCount + 1
 		if newCount >= maxAttempts {
 			cooldown := s.authCfg.Lockout.CooldownMinutes
 			if cooldown == 0 {

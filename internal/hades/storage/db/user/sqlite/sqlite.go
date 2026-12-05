@@ -181,12 +181,13 @@ func (s *SQLiteUserStorage) Update(ctx context.Context, userID, description, url
 	return s.GetByID(ctx, userID)
 }
 
-func (s *SQLiteUserStorage) IncrementFailedLogins(ctx context.Context, userID string) error {
+func (s *SQLiteUserStorage) IncrementFailedLogins(ctx context.Context, userID string) (int, error) {
 	// SQLite stores identifiers without hyphens; see sqlutil.ID.
 	userID = sqlutil.ID(userID)
-	_, err := s.q(ctx).ExecContext(ctx,
-		`UPDATE users SET failed_login_count = failed_login_count + 1, update_time = datetime('now') WHERE id = ?`, userID)
-	return err
+	var n int
+	err := s.q(ctx).QueryRowContext(ctx,
+		`UPDATE users SET failed_login_count = failed_login_count + 1, update_time = datetime('now') WHERE id = ? RETURNING failed_login_count`, userID).Scan(&n)
+	return n, err
 }
 
 // ResetFailedLogins clears the failed-login counter and any active lockout.

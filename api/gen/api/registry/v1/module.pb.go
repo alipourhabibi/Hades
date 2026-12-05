@@ -451,10 +451,9 @@ type CreateModuleByNameRequest struct {
 	DefaultBranch string `protobuf:"bytes,4,opt,name=default_branch,json=defaultBranch,proto3" json:"default_branch,omitempty"`
 	// Lint rule set to enforce on upload. Defaults to DEFAULT when unspecified.
 	LintPreset LintPreset `protobuf:"varint,5,opt,name=lint_preset,json=lintPreset,proto3,enum=hades.api.registry.v1.LintPreset" json:"lint_preset,omitempty"`
-	// Whether backward-compatibility checks are enforced on upload. Defaults to
-	// false, since an unset proto3 bool is indistinguishable from an explicit
-	// false; send true to enable them.
-	BreakingEnabled bool `protobuf:"varint,6,opt,name=breaking_enabled,json=breakingEnabled,proto3" json:"breaking_enabled,omitempty"`
+	// Whether backward-compatibility checks are enforced on upload. Omit it to
+	// turn them on. Send false to turn them off.
+	BreakingEnabled *bool `protobuf:"varint,6,opt,name=breaking_enabled,json=breakingEnabled,proto3,oneof" json:"breaking_enabled,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -532,8 +531,8 @@ func (x *CreateModuleByNameRequest) GetLintPreset() LintPreset {
 }
 
 func (x *CreateModuleByNameRequest) GetBreakingEnabled() bool {
-	if x != nil {
-		return x.BreakingEnabled
+	if x != nil && x.BreakingEnabled != nil {
+		return *x.BreakingEnabled
 	}
 	return false
 }
@@ -970,7 +969,7 @@ const file_api_registry_v1_module_proto_rawDesc = "" +
 	"\tModuleRef\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05owner\x18\x02 \x01(\tR\x05owner\x12\x16\n" +
-	"\x06module\x18\x03 \x01(\tR\x06module\"\xce\x02\n" +
+	"\x06module\x18\x03 \x01(\tR\x06module\"\xe8\x02\n" +
 	"\x19CreateModuleByNameRequest\x12\x1a\n" +
 	"\x04name\x18\x01 \x01(\tB\x06\xbaH\x03\xc8\x01\x01R\x04name\x12\x14\n" +
 	"\x05owner\x18\a \x01(\tR\x05owner\x12G\n" +
@@ -980,8 +979,9 @@ const file_api_registry_v1_module_proto_rawDesc = "" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12%\n" +
 	"\x0edefault_branch\x18\x04 \x01(\tR\rdefaultBranch\x12B\n" +
 	"\vlint_preset\x18\x05 \x01(\x0e2!.hades.api.registry.v1.LintPresetR\n" +
-	"lintPreset\x12)\n" +
-	"\x10breaking_enabled\x18\x06 \x01(\bR\x0fbreakingEnabled\"S\n" +
+	"lintPreset\x12.\n" +
+	"\x10breaking_enabled\x18\x06 \x01(\bH\x00R\x0fbreakingEnabled\x88\x01\x01B\x13\n" +
+	"\x11_breaking_enabled\"S\n" +
 	"\x1aCreateModuleByNameResponse\x125\n" +
 	"\x06module\x18\x01 \x01(\v2\x1d.hades.api.registry.v1.ModuleR\x06module\"f\n" +
 	"\x12ListModulesRequest\x12\x14\n" +
@@ -1099,6 +1099,7 @@ func file_api_registry_v1_module_proto_init() {
 	if File_api_registry_v1_module_proto != nil {
 		return
 	}
+	file_api_registry_v1_module_proto_msgTypes[2].OneofWrappers = []any{}
 	file_api_registry_v1_module_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

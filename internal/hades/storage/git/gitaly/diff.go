@@ -47,11 +47,11 @@ func newDiffService(conn *grpc.ClientConn, c config.Gitaly) *DiffService {
 
 // GetCommitDiff returns the per-file diffs for the given commit hash.
 // For initial commits (no parent) the diff is against the empty tree.
-func (s *DiffService) GetCommitDiff(ctx context.Context, owner, module, commitHash string) ([]*FileDiff, error) {
+func (s *DiffService) GetCommitDiff(ctx context.Context, repoPath, commitHash string) ([]*FileDiff, error) {
 	repo := &pb.Repository{
 		StorageName:  s.defaultStorageName,
-		RelativePath: owner + "/" + module,
-		GlRepository: owner + "/" + module,
+		RelativePath: repoPath,
+		GlRepository: repoPath,
 	}
 
 	findResp, err := s.commitClient.FindCommit(ctx, &pb.FindCommitRequest{

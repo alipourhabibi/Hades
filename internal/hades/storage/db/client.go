@@ -73,6 +73,7 @@ import (
 	userpg "github.com/alipourhabibi/Hades/internal/hades/storage/db/user/postgres"
 	usersq "github.com/alipourhabibi/Hades/internal/hades/storage/db/user/sqlite"
 	"github.com/alipourhabibi/Hades/utils/log"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -141,12 +142,7 @@ func NewFromConfig(cfg config.Config, logger *log.LoggerWrapper) (Store, error) 
 func New(c config.DB, logger *log.LoggerWrapper) (Store, error) {
 	ctx := context.Background()
 
-	pgxCfg, err := pgxpool.ParseConfig(c.ConnectionString)
-	if err != nil {
-		return nil, err
-	}
-
-	pool, err := pgxpool.NewWithConfig(ctx, pgxCfg)
+	pool, err := newPgxPool(ctx, c.ConnectionString)
 	if err != nil {
 		return nil, err
 	}
@@ -247,4 +243,21 @@ func NewSQLite(cfg config.Config, logger *log.LoggerWrapper) (Store, error) {
 		auditStorage:      auditlogsq.NewAuditLog(sqlDB),
 		gitalyOpLog:       gitalyoplogsq.NewGitalyOpLog(sqlDB),
 	}, nil
+}
+
+// newPgxPool opens the PostgreSQL pool. Before it hands out a connection, it
+// checks the server has not closed it.
+//
+// pgxpool pings only a connection idle for over a second. After a database
+// restart, a busy pool still holds connections the server killed, and each
+// one failed the next request once with SQLSTATE 57P01.
+func newPgxPool(ctx context.Context, connString string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(connString)
+	if err != nil {
+		return nil, err
+	}
+	cfg.PrepareConn = func(_ context.Context, c *pgx.Conn) (bool, error) {
+		return connAlive(c.PgConn().Conn()), nil
+	}
+	return pgxpool.NewWithConfig(ctx, cfg)
 }

@@ -118,8 +118,12 @@ opa:
 sdk:
   enabled: true
   bufBin: "buf"
-  lintEnabled: false
-  breakingEnabled: false
+  # Lint every push against the module's lint preset. A push that fails is
+  # rejected. The breaking check below only runs when this is on.
+  lintEnabled: true
+  # Reject a push that breaks the previous commit, for modules that have
+  # the check on. New modules have it on unless the creator turns it off.
+  breakingEnabled: true
   generators:
     - language: go
       plugin: protoc-gen-go

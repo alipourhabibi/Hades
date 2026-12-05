@@ -47,8 +47,15 @@ func revisionOrHead(ref string) []byte {
 
 // GetFileContent fetches the raw byte content of a single file at ref.
 // An empty ref reads the repository HEAD.
-func (s *TreeService) GetFileContent(ctx context.Context, owner, module, ref, filePath string) ([]byte, int64, error) {
-	repoPath := owner + "/" + module
+//
+// repoPath is used as it is. It was split into owner and module and joined
+// again, so the one-part "sdk-artifacts" repo was read as
+// "sdk-artifacts/sdk-artifacts", and every artifact read was not found.
+func (s *TreeService) GetFileContent(ctx context.Context, repoPath, ref, filePath string) ([]byte, int64, error) {
+	// We stop reading the tree stream at the match. Cancel closes it, so a
+	// caller that reads many files does not keep one stream open per file.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	repo := &pb.Repository{
 		StorageName:  s.defaultStorageName,
 		RelativePath: repoPath,
@@ -56,9 +63,6 @@ func (s *TreeService) GetFileContent(ctx context.Context, owner, module, ref, fi
 	}
 
 	dir := path.Dir(filePath)
-	if dir == "." {
-		dir = "."
-	}
 	base := path.Base(filePath)
 
 	stream, err := s.commitClient.GetTreeEntries(ctx, &pb.GetTreeEntriesRequest{
@@ -81,7 +85,8 @@ func (s *TreeService) GetFileContent(ctx context.Context, owner, module, ref, fi
 			return nil, 0, fmt.Errorf("GetTreeEntries recv: %w", err)
 		}
 		for _, e := range resp.Entries {
-			if path.Base(string(e.Path)) == base {
+			// Only a blob. A directory with the same name is not the file.
+			if e.Type == pb.TreeEntry_BLOB && path.Base(string(e.Path)) == base {
 				oid = e.Oid
 				break
 			}
@@ -125,8 +130,7 @@ func (s *TreeService) GetFileContent(ctx context.Context, owner, module, ref, fi
 
 // GetTreeEntries returns the depth-1 contents of dir at ref.
 // An empty ref reads the repository HEAD.
-func (s *TreeService) GetTreeEntries(ctx context.Context, owner, module, ref, dir string) ([]*registryv1.FileEntry, error) {
-	repoPath := owner + "/" + module
+func (s *TreeService) GetTreeEntries(ctx context.Context, repoPath, ref, dir string) ([]*registryv1.FileEntry, error) {
 	repo := &pb.Repository{
 		StorageName:  s.defaultStorageName,
 		RelativePath: repoPath,

@@ -330,8 +330,9 @@ func TestPushRunsLintAndRecordsTheResult(t *testing.T) {
 	run, err := s.env.DB.CIRun().GetByModuleAndCommit(ctx, mod.Id, commits[0].CommitHash)
 	require.NoError(t, err, "a push that ran the checks records the result")
 	assert.True(t, run.LintPassed)
-	// This module has breaking checks disabled and no predecessor to compare
-	// against, so no comparison ran and the record must not claim one passed.
+	// The server config here leaves breaking off, and the predecessor is the
+	// seed commit with no .proto file. No comparison ran, so the record must
+	// not claim one passed.
 	assert.False(t, run.BreakingRan)
 	assert.False(t, run.BreakingPassed, "breaking_passed is a claim about a comparison that happened")
 

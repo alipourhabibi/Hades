@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	gitstorage "github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	sdkstorage "github.com/alipourhabibi/Hades/internal/sdk/storage"
@@ -96,20 +98,58 @@ func (g *GitalyArtifactStorage) Upload(ctx context.Context, keyPrefix string, lo
 		return "", fmt.Errorf("gitaly artifact: %s produced no files to store", localDir)
 	}
 
-	// The existing paths under this prefix are replaced wholesale, so a
-	// regenerated SDK that no longer emits a file removes it.
-	existing, err := g.ListFiles(ctx, keyPrefix)
-	if err != nil && !errors.Is(err, gitstorage.ErrNotFound) {
-		return "", err
-	}
-	existingKeys := make([]string, 0, len(existing))
-	for _, rel := range existing {
-		existingKeys = append(existingKeys, path.Join(keyPrefix, rel))
+	// Every SDK job writes to the same branch, and the worker runs several at
+	// once. A job that loses the race reads the new head and tries again. The
+	// other job wrote a different prefix, so our change is still right.
+	// The wait is random, so jobs that lost together do not retry together.
+	for attempt := 1; ; attempt++ {
+		err := g.commit(ctx, keyPrefix, files)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, gitstorage.ErrRefMoved) || attempt == uploadAttempts {
+			return "", err
+		}
+		wait := time.Duration(rand.Int64N(int64(retryWait) * int64(attempt))) // #nosec G404 -- jitter, not a secret.
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(wait):
+		}
 	}
 
+	return fmt.Sprintf("gitaly://%s/%s", artifactRepo, keyPrefix), nil
+}
+
+// uploadAttempts is how many times Upload tries when another job moved the
+// branch first.
+const uploadAttempts = 5
+
+// retryWait is the longest wait after the first lost race. It grows with
+// each try.
+const retryWait = 50 * time.Millisecond
+
+// commit replaces every file under keyPrefix with files, on top of the
+// current head. It returns git.ErrRefMoved when the head moved meanwhile.
+func (g *GitalyArtifactStorage) commit(ctx context.Context, keyPrefix string, files []*gitstorage.File) error {
+	// One head read for both the listing and ExpectedHead, so the files we
+	// remove are the files of the commit we build on.
 	head, err := g.head(ctx)
 	if err != nil {
-		return "", err
+		return err
+	}
+	keys, err := g.pathsAt(ctx, head)
+	if err != nil {
+		return err
+	}
+
+	// The existing paths under this prefix are replaced wholesale, so a
+	// regenerated SDK that no longer emits a file removes it.
+	var existingKeys []string
+	for _, p := range keys {
+		if _, ok := underPrefix(p, keyPrefix); ok {
+			existingKeys = append(existingKeys, p)
+		}
 	}
 
 	if _, err := g.git.PutFiles(ctx, gitstorage.PutFilesRequest{
@@ -122,10 +162,9 @@ func (g *GitalyArtifactStorage) Upload(ctx context.Context, keyPrefix string, lo
 		Message:       "sdk artifacts: " + keyPrefix,
 		ExpectedHead:  head,
 	}); err != nil {
-		return "", fmt.Errorf("gitaly artifact: commit %s: %w", keyPrefix, err)
+		return fmt.Errorf("gitaly artifact: commit %s: %w", keyPrefix, err)
 	}
-
-	return fmt.Sprintf("gitaly://%s/%s", artifactRepo, keyPrefix), nil
+	return nil
 }
 
 // head returns the artifact branch head, or "" when the branch does not exist.
@@ -143,6 +182,19 @@ func (g *GitalyArtifactStorage) head(ctx context.Context) (string, error) {
 	return commits[0].SHA, nil
 }
 
+// pathsAt lists every file path at the commit head, without the content.
+// An empty head means no files.
+func (g *GitalyArtifactStorage) pathsAt(ctx context.Context, head string) ([]string, error) {
+	if head == "" {
+		return nil, nil
+	}
+	keys, err := g.git.ListFiles(ctx, artifactRepo, head)
+	if err != nil {
+		return nil, fmt.Errorf("gitaly artifact: list paths: %w", err)
+	}
+	return keys, nil
+}
+
 // underPrefix reports whether p is inside keyPrefix, and returns the remainder.
 //
 // The comparison is on a path boundary. A plain string prefix test, which is
@@ -158,33 +210,48 @@ func underPrefix(p, keyPrefix string) (string, bool) {
 }
 
 // Download retrieves all files stored under keyPrefix from the artifact repository.
+//
+// It reads only the files under key, one at a time at one head. Reading the
+// whole repo and then filtering read every SDK ever stored.
 func (g *GitalyArtifactStorage) Download(ctx context.Context, key string) ([]*sdkstorage.File, error) {
-	gitFiles, err := g.git.ListBlobs(ctx, artifactRepo, artifactBranch)
+	head, err := g.head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := g.pathsAt(ctx, head)
 	if err != nil {
 		return nil, err
 	}
 	var files []*sdkstorage.File
-	for _, f := range gitFiles {
-		if rel, ok := underPrefix(f.Path, key); ok {
-			files = append(files, &sdkstorage.File{Path: rel, Content: f.Content})
+	for _, p := range keys {
+		rel, ok := underPrefix(p, key)
+		if !ok {
+			continue
 		}
+		content, _, err := g.git.GetFile(ctx, artifactRepo, head, p)
+		if err != nil {
+			return nil, fmt.Errorf("gitaly artifact: read %s: %w", p, err)
+		}
+		files = append(files, &sdkstorage.File{Path: rel, Content: content})
 	}
 	return files, nil
 }
 
 // ListFiles returns the relative paths of every blob under keyPrefix.
-//
-// The underlying ListBlobs reads content as well, so this does not reduce work
-// against this backend; it exists so the interface has one streaming-shaped
-// contract across all backends.
+// It reads paths only, not content. The Go module proxy calls it on every
+// zip request.
 func (g *GitalyArtifactStorage) ListFiles(ctx context.Context, keyPrefix string) ([]string, error) {
-	gitFiles, err := g.git.ListBlobs(ctx, artifactRepo, artifactBranch)
+	head, err := g.head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := g.pathsAt(ctx, head)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, f := range gitFiles {
-		if rel, ok := underPrefix(f.Path, keyPrefix); ok {
+	for _, p := range keys {
+		if rel, ok := underPrefix(p, keyPrefix); ok {
 			out = append(out, rel)
 		}
 	}
