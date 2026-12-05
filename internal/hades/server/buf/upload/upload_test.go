@@ -15,9 +15,13 @@ import (
 type fakeUploadProvider struct {
 	commits []*registryv1.Commit
 	err     error
+	// gotReq records what the adapter passed through, so a test can assert the
+	// dependency ids were carried and not dropped.
+	gotReq *registryv1.UploadRequest
 }
 
-func (f *fakeUploadProvider) Upload(_ context.Context, _ []*registryv1.UploadRequestContent) ([]*registryv1.Commit, error) {
+func (f *fakeUploadProvider) Upload(_ context.Context, req *registryv1.UploadRequest) ([]*registryv1.Commit, error) {
+	f.gotReq = req
 	return f.commits, f.err
 }
 
@@ -49,7 +53,7 @@ func TestUpload_HandlerError(t *testing.T) {
 }
 
 func TestUpload_ConvertsResult(t *testing.T) {
-	commits := []*registryv1.Commit{{Id: "c1", CommitHash: "abc123", Digest: &registryv1.Digest{}}}
+	commits := []*registryv1.Commit{testCommit()}
 	s := newServer(&fakeUploadProvider{commits: commits})
 	req := connect.NewRequest(&modulev1.UploadRequest{
 		Contents: []*modulev1.UploadRequest_Content{uploadContent("alice", "m")},
@@ -57,6 +61,7 @@ func TestUpload_ConvertsResult(t *testing.T) {
 	resp, err := s.Upload(context.Background(), req)
 	require.NoError(t, err)
 	assert.Len(t, resp.Msg.Commits, 1)
+	requireValidResponse(t, resp.Msg)
 }
 
 func TestUpload_EmptyRequest(t *testing.T) {
@@ -75,4 +80,25 @@ func TestUpload_PropagatesAnyError(t *testing.T) {
 	})
 	_, err := s.Upload(context.Background(), req)
 	assert.ErrorIs(t, err, handlerErr)
+}
+
+// dep_commit_ids is the whole reason a dependency graph exists. It used to be
+// dropped between the buf request and the handler, so no edge was ever written.
+func TestUpload_CarriesDepCommitIDs(t *testing.T) {
+	f := &fakeUploadProvider{commits: []*registryv1.Commit{testCommit()}}
+	s := newServer(f)
+	req := connect.NewRequest(&modulev1.UploadRequest{
+		Contents:     []*modulev1.UploadRequest_Content{uploadContent("alice", "repo")},
+		DepCommitIds: []string{"28008101e08e475abb36b9c158318ac0"},
+	})
+	if _, err := s.Upload(context.Background(), req); err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	if f.gotReq == nil {
+		t.Fatal("the handler was never called")
+	}
+	got := f.gotReq.GetDepCommitIds()
+	if len(got) != 1 || got[0] != "28008101e08e475abb36b9c158318ac0" {
+		t.Fatalf("dep_commit_ids = %v, want the one the client sent", got)
+	}
 }

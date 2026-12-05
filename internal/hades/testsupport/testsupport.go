@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -25,6 +26,7 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
+	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	gitstorage "github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git/gogit"
 	"github.com/alipourhabibi/Hades/internal/telemetry"
@@ -112,17 +114,26 @@ func (e *Env) CreateOrg(t *testing.T, name string, creator *identityv1.User) *id
 
 // CreateModule inserts a module owned by owner and creates its git repository,
 // in that order, so the module is immediately pushable.
+//
+// It takes the full "owner/module" name, because that is how a test
+// reads, and splits it: the column holds the module alone and the owner comes
+// from the owner argument. The git repository keeps the joined path.
 func (e *Env) CreateModule(t *testing.T, fullName string, owner *identityv1.User, visibility registryv1.ModuleVisibility) *registryv1.Module {
 	t.Helper()
 	ctx := context.Background()
 
-	module, err := e.DB.Module().Create(ctx, fullName, owner.Id, visibility,
-		registryv1.ModuleState_MODULE_STATE_ACTIVE, "", "", "", "main",
+	name := fullName
+	if i := strings.LastIndex(fullName, "/"); i >= 0 {
+		name = fullName[i+1:]
+	}
+
+	module, err := e.DB.Module().Create(ctx, name, owner.Id, visibility,
+		registryv1.ModuleState_MODULE_STATE_ACTIVE, "", "", "main", "main",
 		registryv1.LintPreset_LINT_PRESET_DEFAULT, false)
 	if err != nil {
 		t.Fatalf("testsupport: create module %q: %v", fullName, err)
 	}
-	if err := e.Git.CreateRepository(ctx, fullName, "main"); err != nil {
+	if err := e.Git.CreateRepository(ctx, moduledb.FullName(module), "main"); err != nil {
 		t.Fatalf("testsupport: create repository %q: %v", fullName, err)
 	}
 	return module
@@ -143,13 +154,13 @@ func (e *Env) Commit(t *testing.T, module *registryv1.Module, author *identityv1
 	// ExpectedHead is read from the branch rather than passed in: this helper
 	// exists to seed fixtures, not to exercise the compare-and-swap.
 	var expectedHead string
-	if commits, err := e.Git.ListCommits(ctx, module.Name, module.DefaultBranch, 1); err == nil && len(commits) > 0 {
+	if commits, err := e.Git.ListCommits(ctx, moduledb.FullName(module), module.DefaultBranch, 1); err == nil && len(commits) > 0 {
 		expectedHead = commits[0].SHA
 	}
-	existing, _ := e.Git.ListFiles(ctx, module.Name, module.DefaultBranch)
+	existing, _ := e.Git.ListFiles(ctx, moduledb.FullName(module), module.DefaultBranch)
 
 	hash, err := e.Git.PutFiles(ctx, gitstorage.PutFilesRequest{
-		RepoPath:      module.Name,
+		RepoPath:      moduledb.FullName(module),
 		Branch:        module.DefaultBranch,
 		Files:         gitFiles,
 		ExistingPaths: existing,

@@ -9,10 +9,23 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 )
 
-// DigestFiles computes a single SHAKE-256 digest over a set of files.
-// Files are sorted by path before hashing to ensure deterministic output
-// regardless of input order.
-func DigestFiles(datas []*registryv1.File) (*digest, error) {
+// DigestFiles computes the b5 digest of a module: a digest over its files, and
+// then over that digest together with the digests of its dependencies.
+//
+// depDigests are the b5 digests of the module's dependencies, each in buf's
+// string form, "b5:<hex>". They are sorted here, so the caller does not have to.
+//
+// The dependencies are part of the digest, and leaving them out is not a
+// detail: buf recomputes this when it downloads a module and refuses content
+// whose digest does not match the one in buf.lock. A module with a dependency
+// therefore got "Digest verification failed ... This may be the result of a
+// hand-edited or corrupted buf.lock file, a corrupted local cache, and/or an
+// attack". The list existed here with one element in it and nothing ever
+// appended to it.
+//
+// Files are sorted by path before hashing so the output does not depend on the
+// order they arrived in.
+func DigestFiles(datas []*registryv1.File, depDigests ...string) (*digest, error) {
 	digests := ""
 
 	slices.SortFunc(datas, func(a, b *registryv1.File) int {
@@ -49,9 +62,18 @@ func DigestFiles(datas []*registryv1.File) (*digest, error) {
 		return nil, err
 	}
 
-	digestsOfAllDeps := []string{digestsForAllFiles.String()}
+	// The files digest first, then the dependency digests in sorted order, one
+	// per line. This is buf's b5 construction; see
+	// bufmodule.getB5DigestForBucketAndDepDigests.
+	sortedDeps := slices.Clone(depDigests)
+	slices.Sort(sortedDeps)
+	digestStrings := append([]string{digestsForAllFiles.String()}, sortedDeps...)
 
-	finalDigest, err := NewDigestForContent(strings.NewReader(strings.Join(digestsOfAllDeps, "\n:")))
+	// Joined with "\n". This was "\n:", which never showed because the slice
+	// had exactly one element and a separator between one element is never
+	// used. It would have corrupted every digest the moment a dependency was
+	// added.
+	finalDigest, err := NewDigestForContent(strings.NewReader(strings.Join(digestStrings, "\n")))
 	if err != nil {
 		return nil, err
 	}

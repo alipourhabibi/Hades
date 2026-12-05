@@ -8,6 +8,7 @@ import (
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
+	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	"github.com/alipourhabibi/Hades/internal/telemetry"
 	"github.com/alipourhabibi/Hades/utils/connerr"
 	"go.opentelemetry.io/otel/attribute"
@@ -96,7 +97,7 @@ func (h *Handler) Download(ctx context.Context, commitIDs []string, moduleRefs [
 			telemetry.DownloadRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("status", "error")))
 			return nil, err
 		}
-		gitFiles, err := h.gitStorage.ListBlobs(ctx, commit.Module.Name, commit.CommitHash)
+		gitFiles, err := h.gitStorage.ListBlobs(ctx, moduledb.FullName(commit.Module), commit.CommitHash)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "list blobs")
@@ -147,7 +148,7 @@ func (h *Handler) Download(ctx context.Context, commitIDs []string, moduleRefs [
 			return nil, connerr.FromDB(err)
 		}
 		for _, commit := range commits {
-			gitFiles, err := h.gitStorage.ListBlobs(ctx, commit.Module.Name, commit.CommitHash)
+			gitFiles, err := h.gitStorage.ListBlobs(ctx, moduledb.FullName(commit.Module), commit.CommitHash)
 			if err != nil {
 				span.RecordError(err)
 				span.SetStatus(codes.Error, "list blobs")

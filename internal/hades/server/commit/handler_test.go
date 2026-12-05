@@ -12,6 +12,7 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
+	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	"github.com/alipourhabibi/Hades/internal/hades/testsupport"
 	"github.com/alipourhabibi/Hades/utils/log"
 )
@@ -25,17 +26,25 @@ import (
 // method the handler uses.
 type stubAuthz struct {
 	err error
+	// denyAfter denies every check past the first n, so a test can allow the
+	// graph's roots and refuse what the walk reaches.
+	denyAfter int
 	// calls records the module names each call was asked about, so a test can
 	// assert that the check happened at all, and on the right module.
 	calls [][]string
 }
 
 func (s *stubAuthz) CheckReadAccess(_ context.Context, _ *identityv1.User, modules []*registryv1.Module) error {
+	// The full name, mirroring what production checks: the OPA domain and the
+	// token scopes are both "owner/module".
 	names := make([]string, 0, len(modules))
 	for _, m := range modules {
-		names = append(names, m.Name)
+		names = append(names, moduledb.FullName(m))
 	}
 	s.calls = append(s.calls, names)
+	if s.denyAfter > 0 && len(s.calls) > s.denyAfter {
+		return connect.NewError(connect.CodeNotFound, assertError("not found"))
+	}
 	return s.err
 }
 
@@ -67,6 +76,7 @@ func newFixture(t *testing.T) *fixture {
 			logger:          logger,
 			commitDBStorage: env.DB.Commit(),
 			moduleDBStorage: env.DB.Module(),
+			commitDepDB:     env.DB.CommitDep(),
 			gitStorage:      env.Git,
 			authz:           authz,
 		},
@@ -158,7 +168,9 @@ func TestGetCommit_ByHash(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, hash, resp.Msg.Commit.CommitHash)
-	assert.Equal(t, "alice/mymod", resp.Msg.Commit.Module.Name)
+	// Two fields, not one joined string. Nothing has to split to get either.
+	assert.Equal(t, "mymod", resp.Msg.Commit.Module.Name)
+	assert.Equal(t, "alice", resp.Msg.Commit.Module.OwnerName)
 }
 
 func TestGetCommit_UnknownHashIsNotFound(t *testing.T) {
@@ -375,10 +387,12 @@ func TestGetGraph_ChecksReadAccessPerCommit(t *testing.T) {
 	stored, err := f.env.DB.Commit().GetByHash(context.Background(), hash)
 	require.NoError(t, err)
 
-	commits, err := f.h.GetGraph(f.ctx, []string{stored.Id}, nil)
+	graph, err := f.h.GetGraph(f.ctx, []string{stored.Id}, nil)
 
 	require.NoError(t, err)
-	require.Len(t, commits, 1)
+	require.Len(t, graph.Commits, 1)
+	// No dependency was pushed, so the graph is one node and no edges.
+	assert.Empty(t, graph.Edges)
 	assert.Equal(t, [][]string{{"alice/mymod"}}, f.authz.calls)
 }
 
@@ -389,10 +403,10 @@ func TestGetGraph_DeniedCommitReturnsNothing(t *testing.T) {
 	require.NoError(t, err)
 	f.authz.err = connect.NewError(connect.CodeNotFound, assertError("not found"))
 
-	commits, err := f.h.GetGraph(f.ctx, []string{stored.Id}, nil)
+	graph, err := f.h.GetGraph(f.ctx, []string{stored.Id}, nil)
 
 	assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
-	assert.Nil(t, commits)
+	assert.Nil(t, graph)
 }
 
 // --- resolveRef ------------------------------------------------------------
@@ -428,3 +442,60 @@ func entryNames(entries []*registryv1.FileEntry) []string {
 type assertError string
 
 func (e assertError) Error() string { return string(e) }
+
+// --- GetGraph, dependency edges --------------------------------------------
+
+// The graph walks the edges and returns what they reach. Before this it
+// returned only the commits asked for, so buf saw every module as having no
+// dependencies.
+func TestGetGraph_WalksTheDependencyEdges(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	dep := f.env.CreateModule(t, "alice/dep", f.alice, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
+	depHash := f.env.Commit(t, dep, f.alice, "dep", map[string]string{"d.proto": "syntax = \"proto3\";"})
+	depCommit, err := f.env.DB.Commit().GetByHash(ctx, depHash)
+	require.NoError(t, err)
+
+	rootHash := f.commit(t, "root", map[string]string{"a.proto": "syntax = \"proto3\";"})
+	rootCommit, err := f.env.DB.Commit().GetByHash(ctx, rootHash)
+	require.NoError(t, err)
+
+	require.NoError(t, f.env.DB.CommitDep().Add(ctx, rootCommit.Id, []string{depCommit.Id}))
+
+	graph, err := f.h.GetGraph(f.ctx, []string{rootCommit.Id}, nil)
+
+	require.NoError(t, err)
+	require.Len(t, graph.Commits, 2, "the dependency is reached through the edge")
+	require.Len(t, graph.Edges, 1)
+	assert.Equal(t, rootCommit.Id, graph.Edges[0].CommitID)
+	assert.Equal(t, depCommit.Id, graph.Edges[0].DepCommitID)
+}
+
+// Reachability is not permission.
+//
+// Adding edges created a way to name a commit the caller never asked for. A
+// public module may depend on a private one, and following the edge without
+// checking would hand back a commit the caller cannot read.
+func TestGetGraph_DoesNotDiscloseAPrivateDependency(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	dep := f.env.CreateModule(t, "alice/secret", f.alice, registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE)
+	depHash := f.env.Commit(t, dep, f.alice, "dep", map[string]string{"d.proto": "syntax = \"proto3\";"})
+	depCommit, err := f.env.DB.Commit().GetByHash(ctx, depHash)
+	require.NoError(t, err)
+
+	rootHash := f.commit(t, "root", map[string]string{"a.proto": "syntax = \"proto3\";"})
+	rootCommit, err := f.env.DB.Commit().GetByHash(ctx, rootHash)
+	require.NoError(t, err)
+	require.NoError(t, f.env.DB.CommitDep().Add(ctx, rootCommit.Id, []string{depCommit.Id}))
+
+	// Allow the root, deny anything checked after it.
+	f.authz.denyAfter = 1
+
+	graph, err := f.h.GetGraph(f.ctx, []string{rootCommit.Id}, nil)
+
+	require.Error(t, err, "a dependency the caller cannot read must not be returned")
+	assert.Nil(t, graph)
+}

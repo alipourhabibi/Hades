@@ -48,7 +48,7 @@ func TestGetModules_HandlerError(t *testing.T) {
 }
 
 func TestGetModules_ConvertsResult(t *testing.T) {
-	modules := []*registryv1.Module{{Id: "m1", Name: "alice/repo"}}
+	modules := []*registryv1.Module{testModule()}
 	s := newServer(&fakeModulesProvider{modules: modules})
 	req := connect.NewRequest(&modulev1.GetModulesRequest{
 		ModuleRefs: []*modulev1.ModuleRef{moduleRef("alice", "repo")},
@@ -56,8 +56,7 @@ func TestGetModules_ConvertsResult(t *testing.T) {
 	resp, err := s.GetModules(context.Background(), req)
 	require.NoError(t, err)
 	require.Len(t, resp.Msg.Modules, 1)
-	// ToBufModulePB maps Id → Id in the buf proto
-	assert.NotEmpty(t, resp.Msg.Modules[0])
+	requireValidResponse(t, resp.Msg)
 }
 
 func TestGetModules_EmptyRequest(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/cache"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/apitoken"
+	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/session"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/totpsecret"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/user"
@@ -293,7 +294,13 @@ func (s *Server) CheckReadAccess(ctx context.Context, user *identityv1.User, mod
 	var pendingModules []*registryv1.Module
 
 	for _, m := range modules {
-		if !scopes.Allow(string(constants.ResourceModule), string(constants.ActionRead), m.Name) {
+		// The full name, not m.Name. Both the token scopes and the OPA domain
+		// are "owner/module", and m.Name is the module alone since the column
+		// was split. A bare name here fails closed rather than open, because a
+		// binding for "alice/foo" does not match "foo", but it would deny every
+		// private read.
+		fullName := moduledb.FullName(m)
+		if !scopes.Allow(string(constants.ResourceModule), string(constants.ActionRead), fullName) {
 			// NotFound for private modules keeps their existence hidden, matching
 			// the rest of this function; a public module the token may not read is
 			// simply refused.
@@ -313,7 +320,7 @@ func (s *Server) CheckReadAccess(ctx context.Context, user *identityv1.User, mod
 		}
 		pending = append(pending, constants.Policy{
 			Subject:      user.Username,
-			Domain:       m.Name,
+			Domain:       fullName,
 			ResourceType: string(constants.ResourceModule),
 			Action:       string(constants.ActionRead),
 			Visibility:   constants.VisibilityPrivate,

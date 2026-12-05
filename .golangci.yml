@@ -17,6 +17,9 @@ linters:
     - bodyclose
     - errcheck
     - errorlint
+    # exhaustruct runs in internal/buf/dto and nowhere else. See the
+    # path-except rule under exclusions for why.
+    - exhaustruct_v5
     - gosec
     - govet
     - ineffassign
@@ -66,6 +69,21 @@ linters:
     paths:
       - frontend
     rules:
+      # exhaustruct applies to internal/buf/dto only, so this excludes it from
+      # everywhere else. Across the whole tree it is noise; in that one package
+      # a missing field is the defect.
+      #
+      # That package builds the buf.registry messages. When one of those
+      # messages gains a field, nobody writes a line for it and the wire
+      # silently carries a zero. E2E-036 was that, for seven id fields at once.
+      # A build failure is the only thing that catches a statement nobody wrote.
+      #
+      # bufbuild solve the same problem the same way, on the file where they
+      # convert between two versions of these protos. See their .golangci.yml
+      # and the comment above private/bufpkg/bufmodule/bufmoduleapi/convert.go.
+      - path-except: 'internal/buf/dto/'
+        linters:
+          - exhaustruct_v5
       # Generated protobuf and Connect code is not ours to fix.
       - path: 'api/gen/'
         linters:

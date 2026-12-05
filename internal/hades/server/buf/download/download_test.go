@@ -73,7 +73,7 @@ func TestDownload_HandlerError(t *testing.T) {
 func TestDownload_ConvertsResult(t *testing.T) {
 	contents := []*registryv1.DownloadResponseContent{
 		{
-			Commit: &registryv1.Commit{Id: "c1", Digest: &registryv1.Digest{}},
+			Commit: testCommit(),
 			Files:  []*registryv1.File{{Path: "a.proto", Content: []byte("syntax=\"proto3\";")}}},
 	}
 	s := newServer(&fakeDownloadProvider{contents: contents})
@@ -83,6 +83,7 @@ func TestDownload_ConvertsResult(t *testing.T) {
 	resp, err := s.Download(context.Background(), req)
 	require.NoError(t, err)
 	require.Len(t, resp.Msg.Contents, 1)
+	requireValidResponse(t, resp.Msg)
 }
 
 func TestDownload_EmptyRequest(t *testing.T) {
@@ -105,7 +106,7 @@ func TestDownload_PropagatesAnyError(t *testing.T) {
 
 func TestDownload_CommitIDRef_RoutedCorrectly(t *testing.T) {
 	contents := []*registryv1.DownloadResponseContent{
-		{Commit: &registryv1.Commit{Id: "c1", Digest: &registryv1.Digest{}}},
+		{Commit: testCommit()},
 	}
 	s := newServerWithResolver(
 		&fakeDownloadProvider{contents: contents},

@@ -22,7 +22,8 @@ import { isNotFound, formatError } from '@/lib/connectError';
 
 interface User { id: string; username: string; email?: string; description?: string; url?: string; type?: number | string; createTime?: string; updateTime?: string; }
 interface OrgMember { user: { id: string; username: string }; role: string; }
-interface Module { id: string; name: string; ownerId: string; visibility: number | string; description?: string; updateTime?: string; }
+// ownerName and name are the two halves of a module path; name is the module alone.
+interface Module { id: string; name: string; ownerName: string; ownerId: string; visibility: number | string; description?: string; updateTime?: string; }
 
 const ORG_TABS = [{ id: 'overview', label: 'Overview' }, { id: 'modules', label: 'Modules' }, { id: 'members', label: 'Members' }];
 const USER_TABS = [{ id: 'modules', label: 'Modules' }, { id: 'orgs', label: 'Organizations' }, { id: 'activity', label: 'Activity' }];
@@ -39,9 +40,8 @@ const ModuleList: React.FC<{ modules: Module[]; navigate: (path: string) => void
     <Section>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {modules.map(mod => {
-          const parts = mod.name.split('/');
-          const modOwner = parts[0];
-          const modName = parts.slice(1).join('/');
+          const modOwner = mod.ownerName;
+          const modName = mod.name;
           return (
             <Card key={mod.id} hover onClick={() => navigate(`/${modOwner}/${modName}`)} style={{ padding: '12px 16px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -271,14 +271,13 @@ function ProfileContent() {
               <div style={{ position: 'relative', paddingLeft: 32 }}>
                 <div style={{ position: 'absolute', left: 11, top: 8, bottom: 8, width: 2, background: 'var(--c-border)' }}/>
                 {userModules.slice(0, 10).map(mod => {
-                  const parts = mod.name.split('/');
                   return (
                     <div key={mod.id} style={{ position: 'relative', marginBottom: 20 }}>
                       <div style={{ position: 'absolute', left: -28, top: 3, width: 10, height: 10, borderRadius: '50%', background: 'var(--c-accent)', border: '2px solid var(--c-bg-default)', zIndex: 1 }}/>
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 13, color: 'var(--c-fg-muted)' }}>Pushed to</span>
-                        <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: 'var(--c-accent)', cursor: 'pointer' }} onClick={() => router.push(`/${parts[0]}/${parts.slice(1).join('/')}`)}>
-                          {mod.name}
+                        <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: 'var(--c-accent)', cursor: 'pointer' }} onClick={() => router.push(`/${mod.ownerName}/${mod.name}`)}>
+                          {mod.ownerName}/{mod.name}
                         </span>
                         {mod.updateTime && <span style={{ fontSize: 11, color: 'var(--c-fg-subtle)' }}>{new Date(mod.updateTime).toLocaleDateString()}</span>}
                       </div>

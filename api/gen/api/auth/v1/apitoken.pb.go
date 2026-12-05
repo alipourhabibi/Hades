@@ -105,8 +105,6 @@ type APIToken struct {
 	//	                          one namespace ("alice/*")
 	//
 	// A scope never widens what the owning user may do; it only narrows it.
-	// An empty list means unrestricted. CreateAPIToken rejects an empty list, so
-	// only tokens predating that rule can carry one.
 	Scopes []string `protobuf:"bytes,4,rep,name=scopes,proto3" json:"scopes,omitempty"`
 	// When the token was last successfully used to authenticate a request.
 	// Recorded asynchronously, so it may lag the most recent request slightly.

@@ -11,17 +11,16 @@ func FromUploadContentPB(in *modulev1.UploadRequest_Content) *registryv1.UploadR
 		return nil
 	}
 	content := &registryv1.UploadRequestContent{
-		ModuleRef: &registryv1.ModuleRef{
-			Id:     in.ModuleRef.GetId(),
-			Owner:  in.ModuleRef.GetName().GetOwner(),
-			Module: in.ModuleRef.GetName().GetModule(),
-		},
-		Files: make([]*registryv1.File, 0, len(in.Files)),
+		ModuleRef: FromModuleRefPB(in.GetModuleRef()),
+		Files:     make([]*registryv1.File, 0, len(in.GetFiles())),
+		// buf sends this on every push that runs inside a checkout. Dropping it
+		// here is why commits.source_control_url has always been empty.
+		SourceControlUrl: in.GetSourceControlUrl(),
 	}
-	for _, f := range in.Files {
+	for _, f := range in.GetFiles() {
 		content.Files = append(content.Files, &registryv1.File{
-			Path:    f.Path,
-			Content: f.Content,
+			Path:    f.GetPath(),
+			Content: f.GetContent(),
 		})
 	}
 	return content

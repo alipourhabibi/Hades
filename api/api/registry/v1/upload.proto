@@ -31,14 +31,17 @@ message UploadRequestContent {
 }
 
 // UploadRequest is the input for a batch module push.
-//
-// Unused: the buf.build adapter passes the UploadRequestContent list straight
-// to the upload handler and never builds this wrapper, so dep_commit_ids is
-// not read anywhere. It is kept for the eventual internal upload entry point.
 message UploadRequest {
   // One entry per module being pushed. At least one content entry is required.
   repeated UploadRequestContent contents = 1 [(buf.validate.field).repeated.min_items = 1];
-  // UUIDs of commits this push depends on. Intended to record cross-module
-  // dependency edges; see the note on this message.
+  // UUIDs of commits this push depends on, direct and transitive, as the client
+  // computed them from its buf.lock.
+  //
+  // They apply to the push, not to one content entry, which is how buf sends
+  // them. Every commit the push creates gets an edge to each of them, and those
+  // edges are what GraphService walks.
+  //
+  // This was declared and read by nothing, so no dependency was ever recorded
+  // and every module looked like it had none.
   repeated string dep_commit_ids = 2;
 }

@@ -32,14 +32,20 @@ func (m *SQLiteModuleStorage) q(ctx context.Context) txkeys.SQLQuerier {
 	return m.db
 }
 
-const sqliteModuleCols = `modules.id, modules.create_time, modules.update_time, modules.name, modules.owner_id, modules.visibility, modules.state, modules.description, modules.url, modules.default_label_name, modules.default_branch, modules.lint_preset, modules.breaking_enabled`
+// sqliteModuleCols is a column list; sqliteModuleFrom is the FROM it must be
+// paired with. name is the module alone now, and the owner's username is part
+// of every read because the git path, the authorization domain and every URL
+// are all "owner/module".
+const sqliteModuleCols = `modules.id, modules.create_time, modules.update_time, modules.name, modules.owner_id, owner.username, modules.visibility, modules.state, modules.description, modules.url, modules.default_label_name, modules.default_branch, modules.lint_preset, modules.breaking_enabled`
+
+const sqliteModuleFrom = ` FROM modules JOIN users AS owner ON owner.id = modules.owner_id`
 
 func scanSQLiteModule(row *sql.Row) (*registryv1.Module, error) {
 	mod := &registryv1.Module{}
 	var createTime, updateTime sqltypes.Time
 	var breakingEnabled int
 	err := row.Scan(
-		&mod.Id, &createTime, &updateTime, &mod.Name, &mod.OwnerId,
+		&mod.Id, &createTime, &updateTime, &mod.Name, &mod.OwnerId, &mod.OwnerName,
 		&mod.Visibility, &mod.State, &mod.Description, &mod.Url,
 		&mod.DefaultLabelName, &mod.DefaultBranch,
 		&mod.LintPreset, &breakingEnabled,
@@ -60,7 +66,7 @@ func scanSQLiteModuleRow(rows *sql.Rows) (*registryv1.Module, error) {
 	var createTime, updateTime sqltypes.Time
 	var breakingEnabled int
 	err := rows.Scan(
-		&mod.Id, &createTime, &updateTime, &mod.Name, &mod.OwnerId,
+		&mod.Id, &createTime, &updateTime, &mod.Name, &mod.OwnerId, &mod.OwnerName,
 		&mod.Visibility, &mod.State, &mod.Description, &mod.Url,
 		&mod.DefaultLabelName, &mod.DefaultBranch,
 		&mod.LintPreset, &breakingEnabled,
@@ -86,12 +92,18 @@ func (m *SQLiteModuleStorage) Create(ctx context.Context, name, ownerId string, 
 	_, err := m.q(ctx).ExecContext(ctx, `
 INSERT INTO modules (name, owner_id, visibility, state, description, url, default_label_name, default_branch, lint_preset, breaking_enabled)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		name, ownerId, visibility, state, description, url, defaultLabelName, defaultBranch, lintPreset, breakingInt)
+		// owner_id through sqlutil.ID, like every other id bound into a SQLite
+		// query. It was stored raw, so the column held whichever spelling the
+		// caller happened to have: dashless from the handler, hyphenated from a
+		// caller that read the user back first. users.id is always dashless, so
+		// a join on the hyphenated rows matched nothing.
+		name, sqlutil.ID(ownerId), visibility, state, description, url, defaultLabelName, defaultBranch, lintPreset, breakingInt)
 	if err != nil {
 		return nil, err
 	}
 	mod, err := scanSQLiteModule(m.q(ctx).QueryRowContext(ctx,
-		`SELECT `+sqliteModuleCols+` FROM modules WHERE name = ?`, name))
+		`SELECT `+sqliteModuleCols+sqliteModuleFrom+` WHERE modules.owner_id = ? AND modules.name = ?`,
+		sqlutil.ID(ownerId), name))
 	if err != nil {
 		return nil, err
 	}
@@ -130,15 +142,13 @@ WHERE id = (
   SELECT modules.id FROM modules
   JOIN users ON users.id = modules.owner_id
   WHERE users.username = ? AND modules.name = ?
-)`, req.Description, vis, lint, breaking, req.Owner, req.Owner+"/"+req.Name)
+)`, req.Description, vis, lint, breaking, req.Owner, req.Name)
 	if err != nil {
 		return nil, err
 	}
 	return scanSQLiteModule(m.q(ctx).QueryRowContext(ctx,
-		`SELECT `+sqliteModuleCols+`
-FROM modules
-JOIN users ON users.id = modules.owner_id
-WHERE users.username = ? AND modules.name = ?`, req.Owner, req.Owner+"/"+req.Name))
+		`SELECT `+sqliteModuleCols+sqliteModuleFrom+`
+WHERE owner.username = ? AND modules.name = ?`, req.Owner, req.Name))
 }
 
 func (m *SQLiteModuleStorage) ListModules(ctx context.Context, ownerUsername string, limit, offset int) ([]*registryv1.Module, error) {
@@ -154,13 +164,11 @@ func (m *SQLiteModuleStorage) ListModules(ctx context.Context, ownerUsername str
 	)
 	if ownerUsername == "" {
 		rows, err = m.q(ctx).QueryContext(ctx,
-			`SELECT `+sqliteModuleCols+` FROM modules ORDER BY create_time DESC LIMIT ? OFFSET ?`, limit, offset)
+			`SELECT `+sqliteModuleCols+sqliteModuleFrom+` ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`, limit, offset)
 	} else {
 		rows, err = m.q(ctx).QueryContext(ctx, `
-SELECT `+sqliteModuleCols+`
-FROM modules
-JOIN users ON users.id = modules.owner_id
-WHERE users.username = ?
+SELECT `+sqliteModuleCols+sqliteModuleFrom+`
+WHERE owner.username = ?
 ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`, ownerUsername, limit, offset)
 	}
 	if err != nil {
@@ -180,10 +188,8 @@ ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`, ownerUsername, limit, offse
 
 func (m *SQLiteModuleStorage) GetModuleByOwnerAndName(ctx context.Context, owner, name string) (*registryv1.Module, error) {
 	rows, err := m.q(ctx).QueryContext(ctx, `
-SELECT `+sqliteModuleCols+`
-FROM modules
-JOIN users ON users.id = modules.owner_id
-WHERE users.username = ? AND modules.name = ?`, owner, owner+"/"+name)
+SELECT `+sqliteModuleCols+sqliteModuleFrom+`
+WHERE owner.username = ? AND modules.name = ?`, owner, name)
 	if err != nil {
 		return nil, err
 	}
@@ -200,10 +206,11 @@ func (m *SQLiteModuleStorage) GetModulesByRefs(ctx context.Context, refs ...*reg
 		var row *sql.Row
 		if ref.Id != "" {
 			row = m.q(ctx).QueryRowContext(ctx,
-				`SELECT `+sqliteModuleCols+` FROM modules WHERE id = ?`, sqlutil.ID(ref.Id))
+				`SELECT `+sqliteModuleCols+sqliteModuleFrom+` WHERE modules.id = ?`, sqlutil.ID(ref.Id))
 		} else {
 			row = m.q(ctx).QueryRowContext(ctx,
-				`SELECT `+sqliteModuleCols+` FROM modules WHERE name = ?`, ref.Owner+"/"+ref.Module)
+				`SELECT `+sqliteModuleCols+sqliteModuleFrom+` WHERE owner.username = ? AND modules.name = ?`,
+				ref.Owner, ref.Module)
 		}
 		mod, err := scanSQLiteModule(row)
 		if err != nil {
@@ -236,15 +243,18 @@ var _ module.Storage = (*SQLiteModuleStorage)(nil)
 // caller holds a role binding whose domain is either the module's full name or
 // the module's owning namespace ("owner/*"). Those are exactly the domain forms
 // AddBasicRoles, AddOrgOwner and AddOrgMemberBinding write.
+// The domain is computed from the owner's username and the module name, the
+// same as on PostgreSQL. Stored binding values are unchanged: "alice/foo" and
+// "alice/*" are what they were. The instr/substr arithmetic that used to be
+// here existed only to split the denormalised column back apart.
 const sqliteVisibilityPredicate = `(
     modules.visibility = 1
     OR (? <> '' AND modules.owner_id = ?)
     OR (? <> '' AND EXISTS (
         SELECT 1 FROM opa_role_bindings b
         WHERE b.subject = ?
-          AND (b.domain = modules.name
-               OR (instr(modules.name, '/') > 0
-                   AND b.domain = substr(modules.name, 1, instr(modules.name, '/')) || '*'))
+          AND (b.domain = owner.username || '/' || modules.name
+               OR b.domain = owner.username || '/*')
     ))
 )`
 
@@ -264,13 +274,11 @@ func (m *SQLiteModuleStorage) ListVisibleModules(ctx context.Context, ownerUsern
 
 	var query string
 	if ownerUsername == "" {
-		query = `SELECT ` + sqliteModuleCols + ` FROM modules WHERE ` + sqliteVisibilityPredicate +
+		query = `SELECT ` + sqliteModuleCols + sqliteModuleFrom + ` WHERE ` + sqliteVisibilityPredicate +
 			` ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`
 	} else {
-		query = `SELECT ` + sqliteModuleCols + `
-FROM modules
-JOIN users ON users.id = modules.owner_id
-WHERE users.username = ? AND ` + sqliteVisibilityPredicate + `
+		query = `SELECT ` + sqliteModuleCols + sqliteModuleFrom + `
+WHERE owner.username = ? AND ` + sqliteVisibilityPredicate + `
 ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`
 		args = append([]interface{}{ownerUsername}, args...)
 	}

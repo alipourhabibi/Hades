@@ -63,10 +63,11 @@ SELECT
   c.id, c.commit_hash, c.create_time, c.update_time,
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
-  m.id, m.create_time, m.update_time, m.name, m.owner_id,
+  m.id, m.create_time, m.update_time, m.name, m.owner_id, mo.username,
   m.visibility, m.description, m.default_branch, m.state, m.url, m.default_label_name
 FROM commits c
 LEFT JOIN modules m ON m.id = c.module_id
+LEFT JOIN users mo ON mo.id = m.owner_id
 WHERE c.id = $1`
 
 	cmt := &registryv1.Commit{
@@ -83,7 +84,7 @@ WHERE c.id = $1`
 		&cmt.OwnerId, &cmt.ModuleId, &cmt.Digest.Type, &digestHex,
 		&cmt.CreatedByUserId, &cmt.SourceControlUrl,
 		&cmt.Module.Id, &mCreateTime, &mUpdateTime,
-		&cmt.Module.Name, &cmt.Module.OwnerId,
+		&cmt.Module.Name, &cmt.Module.OwnerId, &cmt.Module.OwnerName,
 		&cmt.Module.Visibility, &cmt.Module.Description,
 		&cmt.Module.DefaultBranch, &cmt.Module.State,
 		&cmt.Module.Url, &cmt.Module.DefaultLabelName,
@@ -148,12 +149,15 @@ func (c *CommitStorage) GetCommitByOwnerModule(ctx context.Context, moduleRefs [
 	}
 
 	var idRefs []string
-	var nameRefs []string
+	// A module is identified by the pair now, not by a joined string, so the
+	// two halves travel as parallel arrays and are matched together below.
+	var refOwners, refModules []string
 	for _, ref := range moduleRefs {
 		if ref.Id != "" {
 			idRefs = append(idRefs, ref.Id)
 		} else {
-			nameRefs = append(nameRefs, ref.Owner+"/"+ref.Module)
+			refOwners = append(refOwners, ref.Owner)
+			refModules = append(refModules, ref.Module)
 		}
 	}
 
@@ -166,10 +170,11 @@ SELECT
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
   u.username AS owner_name, u.id AS owner_id,
-  m.name AS module_name, m.id AS module_id
+  m.name AS module_name, m.id AS module_id, mo.username AS module_owner_name
 FROM commits c
 JOIN users u ON u.id = c.owner_id
 JOIN modules m ON m.id = c.module_id
+JOIN users mo ON mo.id = m.owner_id
 WHERE c.id = ANY($1::uuid[])`
 		rows, err := c.q(ctx).Query(ctx, q, idRefs)
 		if err != nil {
@@ -183,7 +188,7 @@ WHERE c.id = ANY($1::uuid[])`
 		commits = append(commits, result...)
 	}
 
-	if len(nameRefs) > 0 {
+	if len(refModules) > 0 {
 		// The ordering carries a tiebreaker. TIMESTAMP here has sub-second
 		// resolution so a tie is unlikely rather than routine, which is exactly
 		// what made the same missing key on SQLite, where resolution is one
@@ -195,13 +200,15 @@ SELECT DISTINCT ON (c.module_id)
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
   u.username AS owner_name, u.id AS owner_id,
-  m.name AS module_name, m.id AS module_id
+  m.name AS module_name, m.id AS module_id, mo.username AS module_owner_name
 FROM commits c
 JOIN users u ON u.id = c.owner_id
 JOIN modules m ON m.id = c.module_id
-WHERE m.name = ANY($1::text[])
+JOIN users mo ON mo.id = m.owner_id
+JOIN unnest($1::text[], $2::text[]) AS want(owner_name, module_name)
+  ON want.owner_name = mo.username AND want.module_name = m.name
 ORDER BY c.module_id, c.create_time DESC, c.id DESC`
-		rows, err := c.q(ctx).Query(ctx, q, nameRefs)
+		rows, err := c.q(ctx).Query(ctx, q, refOwners, refModules)
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +229,7 @@ func scanCommitRows(rows pgx.Rows) ([]*registryv1.Commit, error) {
 		cmt := &registryv1.Commit{Digest: &registryv1.Digest{}}
 		var ownerName string
 		var ownerID uuid.UUID
-		var moduleName string
+		var moduleName, moduleOwnerName string
 		var moduleID uuid.UUID
 		var createTime, updateTime time.Time
 		var digestHex *string
@@ -232,7 +239,7 @@ func scanCommitRows(rows pgx.Rows) ([]*registryv1.Commit, error) {
 			&cmt.OwnerId, &cmt.ModuleId,
 			&cmt.Digest.Type, &digestHex,
 			&cmt.CreatedByUserId, &cmt.SourceControlUrl,
-			&ownerName, &ownerID, &moduleName, &moduleID,
+			&ownerName, &ownerID, &moduleName, &moduleID, &moduleOwnerName,
 		); err != nil {
 			return nil, err
 		}
@@ -240,7 +247,9 @@ func scanCommitRows(rows pgx.Rows) ([]*registryv1.Commit, error) {
 		cmt.CreateTime = timestamppb.New(createTime)
 		cmt.UpdateTime = timestamppb.New(updateTime)
 		cmt.Owner = &identityv1.User{Username: ownerName}
-		cmt.Module = &registryv1.Module{Name: moduleName}
+		// OwnerName as well as Name: module.FullName joins the two, and the git
+		// repository lives at <root>/<owner>/<module>.
+		cmt.Module = &registryv1.Module{Name: moduleName, OwnerName: moduleOwnerName}
 		commits = append(commits, cmt)
 	}
 	return commits, rows.Err()
@@ -258,10 +267,11 @@ SELECT
   c.id, c.commit_hash, c.create_time, c.update_time,
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
-  u.username, u.id, m.name, m.id
+  u.username, u.id, m.name, m.id, mo.username
 FROM commits c
 JOIN users u ON u.id = c.owner_id
 JOIN modules m ON m.id = c.module_id
+JOIN users mo ON mo.id = m.owner_id
 WHERE c.module_id = $1
 ORDER BY c.create_time DESC, c.id DESC LIMIT $2 OFFSET $3`
 
@@ -279,10 +289,11 @@ SELECT
   c.id, c.commit_hash, c.create_time, c.update_time,
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
-  u.username, u.id, m.name, m.id
+  u.username, u.id, m.name, m.id, mo.username
 FROM commits c
 JOIN users u ON u.id = c.owner_id
 JOIN modules m ON m.id = c.module_id
+JOIN users mo ON mo.id = m.owner_id
 WHERE c.commit_hash = $1`
 
 	rows, err := c.q(ctx).Query(ctx, q, commitHash)
@@ -306,10 +317,11 @@ SELECT
   c.id, c.commit_hash, c.create_time, c.update_time,
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
-  u.username, u.id, m.name, m.id
+  u.username, u.id, m.name, m.id, mo.username
 FROM commits c
 JOIN users u ON u.id = c.owner_id
 JOIN modules m ON m.id = c.module_id
+JOIN users mo ON mo.id = m.owner_id
 WHERE c.commit_hash ILIKE $1 || '%' ESCAPE '\'
 LIMIT 1`
 

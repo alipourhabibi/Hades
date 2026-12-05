@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 )
 
 // ErrUnavailable means the lint could not run, so we do not know if the
@@ -31,9 +32,19 @@ func New(bufBin string) *Linter {
 }
 
 // Lint runs buf lint against protoDir. buf.yaml must already exist in protoDir.
-func (l *Linter) Lint(ctx context.Context, protoDir string) error {
+//
+// onlyPaths limits which files are reported on, relative to protoDir. Everything
+// in the directory is still compiled, so imports resolve; only the report is
+// narrowed. That is what lets a module's dependencies sit beside it without
+// their lint violations failing someone else's push. Passing none lints
+// everything.
+func (l *Linter) Lint(ctx context.Context, protoDir string, onlyPaths ...string) error {
+	args := []string{"lint", protoDir}
+	for _, p := range onlyPaths {
+		args = append(args, "--path", filepath.Join(protoDir, p))
+	}
 	// #nosec G204 -- the binary is sdk.bufBin from configuration, and the arguments are paths this process created.
-	out, err := exec.CommandContext(ctx, l.bufBin, "lint", protoDir).CombinedOutput()
+	out, err := exec.CommandContext(ctx, l.bufBin, args...).CombinedOutput()
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("%w: %w", ErrUnavailable, ctxErr)

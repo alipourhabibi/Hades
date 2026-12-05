@@ -5,6 +5,14 @@ server:
   certFile: "config/example.com.pem"
   # Serves the unauthenticated gRPC reflection API. Development only.
   enableReflection: false
+  # Checks every response against its own schema and fails the call when it
+  # does not hold. Development and CI only: validating a download response
+  # walks every file in the module.
+  #
+  # Requests have always been validated. Responses were not, which is how the
+  # buf endpoints came to emit ids that the same server rejected on the way
+  # back in.
+  validateResponses: false
   # CIDR ranges (or bare IPs) whose X-Forwarded-For / X-Real-IP headers are
   # believed when determining the client IP. The client IP drives login,
   # registration and password-reset rate limiting and is written to the audit

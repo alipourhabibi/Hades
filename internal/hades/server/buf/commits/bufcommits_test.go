@@ -26,9 +26,16 @@ func (f *fakeCommitsProvider) GetCommits(_ context.Context, _ []string, _ []*reg
 type fakeResourceResolver struct {
 	rt  resource.ResourceType
 	err error
+	// byID answers per id, for a request that mixes commit ids and module ids.
+	byID map[string]resource.ResourceType
 }
 
-func (f *fakeResourceResolver) ResolveType(_ context.Context, _ string) (resource.ResourceType, error) {
+func (f *fakeResourceResolver) ResolveType(_ context.Context, id string) (resource.ResourceType, error) {
+	if f.byID != nil {
+		if rt, ok := f.byID[id]; ok {
+			return rt, nil
+		}
+	}
 	return f.rt, f.err
 }
 
@@ -93,7 +100,10 @@ func TestGetCommits_HandlerError(t *testing.T) {
 }
 
 func TestGetCommits_ConvertsResult(t *testing.T) {
-	commits := []*registryv1.Commit{{Id: "c1", CommitHash: "abc123", Digest: &registryv1.Digest{}}}
+	// The commit has to belong to the module the ref names. The response is
+	// matched to the request now, so a fixture that answers a different module
+	// is a fixture that could not happen.
+	commits := []*registryv1.Commit{commitFor("c-m", "m-m", "alice", "m")}
 	s := newServer(&fakeCommitsProvider{commits: commits})
 	req := connect.NewRequest(&modulev1.GetCommitsRequest{
 		ResourceRefs: []*modulev1.ResourceRef{nameRef("alice", "m")},
@@ -101,6 +111,7 @@ func TestGetCommits_ConvertsResult(t *testing.T) {
 	resp, err := s.GetCommits(context.Background(), req)
 	require.NoError(t, err)
 	assert.Len(t, resp.Msg.Commits, 1)
+	requireValidResponse(t, resp.Msg)
 }
 
 func TestGetCommits_EmptyRequest(t *testing.T) {
@@ -112,13 +123,14 @@ func TestGetCommits_EmptyRequest(t *testing.T) {
 }
 
 func TestGetCommits_CommitIDRef(t *testing.T) {
-	commits := []*registryv1.Commit{{Id: "c1", Digest: &registryv1.Digest{}}}
+	// The returned commit must be the one the id asked for.
+	commits := []*registryv1.Commit{commitFor("c-m", "m-m", "alice", "m")}
 	s := newServerWithResolver(
 		&fakeCommitsProvider{commits: commits},
 		&fakeResourceResolver{rt: resource.ResourceTypeCommit},
 	)
 	req := connect.NewRequest(&modulev1.GetCommitsRequest{
-		ResourceRefs: []*modulev1.ResourceRef{idRef("some-commit-uuid")},
+		ResourceRefs: []*modulev1.ResourceRef{idRef(uuidFor("c-m"))},
 	})
 	resp, err := s.GetCommits(context.Background(), req)
 	require.NoError(t, err)
@@ -137,4 +149,73 @@ func TestGetCommits_IDRefLabelType(t *testing.T) {
 	var ce *connect.Error
 	require.ErrorAs(t, err, &ce)
 	assert.Equal(t, connect.CodeUnimplemented, ce.Code())
+}
+
+// --- request order ---------------------------------------------------------
+
+// buf checks that it got as many commits as it asked for and then reads them by
+// position, so the response has to line up with the request. The adapter used
+// to bucket id refs before name refs, which silently paired a commit with the
+// wrong ref whenever a request mixed the two.
+func TestGetCommits_KeepsRequestOrderAcrossRefKinds(t *testing.T) {
+	// alpha and gamma are named; beta is asked for by commit id.
+	alpha := commitFor("c-alpha", "m-alpha", "alice", "alpha")
+	beta := commitFor("c-beta", "m-beta", "alice", "beta")
+	gamma := commitFor("c-gamma", "m-gamma", "alice", "gamma")
+
+	s := newServerWithResolver(
+		// Returned in an order that is deliberately not the request order.
+		&fakeCommitsProvider{commits: []*registryv1.Commit{beta, alpha, gamma}},
+		&fakeResourceResolver{byID: map[string]resource.ResourceType{
+			uuidFor("c-beta"): resource.ResourceTypeCommit,
+		}},
+	)
+
+	resp, err := s.GetCommits(context.Background(), connect.NewRequest(&modulev1.GetCommitsRequest{
+		ResourceRefs: []*modulev1.ResourceRef{
+			nameRef("alice", "alpha"),
+			idRef(uuidFor("c-beta")),
+			nameRef("alice", "gamma"),
+		},
+	}))
+	require.NoError(t, err)
+	require.Len(t, resp.Msg.GetCommits(), 3, "one commit per ref")
+
+	got := []string{
+		resp.Msg.GetCommits()[0].GetId(),
+		resp.Msg.GetCommits()[1].GetId(),
+		resp.Msg.GetCommits()[2].GetId(),
+	}
+	assert.Equal(t, []string{trimmed("c-alpha"), trimmed("c-beta"), trimmed("c-gamma")}, got,
+		"the response must be in request order, not bucketed by ref kind")
+}
+
+// A short response is worse than an error: buf reads by position, so a missing
+// commit shifts every later ref onto the wrong module.
+func TestGetCommits_UnresolvableRefIsAnErrorNotAShortList(t *testing.T) {
+	alpha := commitFor("c-alpha", "m-alpha", "alice", "alpha")
+	s := newServer(&fakeCommitsProvider{commits: []*registryv1.Commit{alpha}})
+
+	_, err := s.GetCommits(context.Background(), connect.NewRequest(&modulev1.GetCommitsRequest{
+		ResourceRefs: []*modulev1.ResourceRef{
+			nameRef("alice", "alpha"),
+			nameRef("alice", "missing"),
+		},
+	}))
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
+}
+
+func TestGetCommits_DuplicateRefsEachGetACommit(t *testing.T) {
+	alpha := commitFor("c-alpha", "m-alpha", "alice", "alpha")
+	s := newServer(&fakeCommitsProvider{commits: []*registryv1.Commit{alpha}})
+
+	resp, err := s.GetCommits(context.Background(), connect.NewRequest(&modulev1.GetCommitsRequest{
+		ResourceRefs: []*modulev1.ResourceRef{
+			nameRef("alice", "alpha"),
+			nameRef("alice", "alpha"),
+		},
+	}))
+	require.NoError(t, err)
+	assert.Len(t, resp.Msg.GetCommits(), 2, "a ref asked for twice is answered twice")
 }

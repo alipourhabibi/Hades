@@ -23,6 +23,7 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/server"
 	commitdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	gitstorage "github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/utils/connerr"
@@ -41,6 +42,7 @@ type Handler struct {
 	registryHost    string
 	commitDBStorage commitdb.Storage
 	moduleDBStorage moduledb.Storage
+	commitDepDB     commitdep.Storage
 	gitStorage      gitstorage.Storage
 	authz           readAccessChecker
 }
@@ -53,6 +55,7 @@ func NewHandler(deps *server.Dependencies) *Handler {
 		registryHost:    deps.RegistryHost,
 		commitDBStorage: deps.CommitDB,
 		moduleDBStorage: deps.ModuleDB,
+		commitDepDB:     deps.CommitDepDB,
 		gitStorage:      deps.GitStorage,
 		authz:           deps.Authorization,
 	}
@@ -166,7 +169,7 @@ func (h *Handler) GetCommitDiff(ctx context.Context, in *connect.Request[registr
 		return nil, err
 	}
 
-	fileDiffs, err := h.gitStorage.GetCommitDiff(ctx, modules[0].Name, in.Msg.CommitHash)
+	fileDiffs, err := h.gitStorage.GetCommitDiff(ctx, moduledb.FullName(modules[0]), in.Msg.CommitHash)
 	if err != nil {
 		h.logger.Error("failed to get commit diff", "error", err, "procedure", "GetCommitDiff", "user_id", userID, "commit_hash", in.Msg.CommitHash)
 		return nil, connerr.Internal("failed to get commit diff")

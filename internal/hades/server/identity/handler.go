@@ -327,7 +327,8 @@ func (h *Handler) CreateOrg(ctx context.Context, in *connect.Request[registrypbv
 	// path segment costs. ValidateName covers the reserved list, which is what
 	// used to be tested here on its own.
 	in.Msg.Name = strings.ToLower(strings.TrimSpace(in.Msg.Name))
-	if err := constants.ValidateName(in.Msg.Name); err != nil {
+	// An organisation is an owner, so it carries buf's owner name rule too.
+	if err := constants.ValidateOwnerName(in.Msg.Name); err != nil {
 		return nil, connerr.InvalidArgument("organization " + err.Error())
 	}
 

@@ -13,7 +13,6 @@
 package authorizationv1
 
 import (
-	_ "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	v1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -116,7 +115,7 @@ var File_api_authorization_v1_authorization_proto protoreflect.FileDescriptor
 
 const file_api_authorization_v1_authorization_proto_rawDesc = "" +
 	"\n" +
-	"(api/authorization/v1/authorization.proto\x12\x1ahades.api.authorization.v1\x1a\x1aapi/identity/v1/user.proto\x1a\x1bbuf/validate/validate.proto\"\x16\n" +
+	"(api/authorization/v1/authorization.proto\x12\x1ahades.api.authorization.v1\x1a\x1aapi/identity/v1/user.proto\"\x16\n" +
 	"\x14UserBySessionRequest\"H\n" +
 	"\x15UserBySessionResponse\x12/\n" +
 	"\x04user\x18\x01 \x01(\v2\x1b.hades.api.identity.v1.UserR\x04user2\x85\x01\n" +

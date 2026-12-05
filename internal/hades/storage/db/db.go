@@ -7,6 +7,7 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/backupcode"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/cirun"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/emailverification"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
@@ -40,6 +41,7 @@ type Store interface {
 	EmailVerification() emailverification.Storage
 	PasswordReset() passwordreset.Storage
 	Resource() resource.Storage
+	CommitDep() commitdep.Storage
 	OAuthIdentity() oauthidentity.Storage
 	APIToken() apitoken.Storage
 	DeviceGrant() devicegrant.Storage

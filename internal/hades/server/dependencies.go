@@ -13,6 +13,7 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/backupcode"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/cirun"
 	commitdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	commitdepdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/emailverification"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
@@ -43,6 +44,7 @@ type Dependencies struct {
 	ModuleDB       moduledb.Storage
 	CommitDB       commitdb.Storage
 	ResourceDB     resourcedb.Storage
+	CommitDepDB    commitdepdb.Storage
 	UserDB         userdb.Storage
 	SessionDB      sessiondb.Storage
 	SDKJobDB       sdkjob.Storage
