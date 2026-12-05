@@ -27,6 +27,9 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
 	commitpg "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit/postgres"
 	commitsq "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit/sqlite"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
+	commitdeppg "github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep/postgres"
+	commitdepsq "github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep/sqlite"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
 	devicegrantpg "github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant/postgres"
 	devicegrantsq "github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant/sqlite"
@@ -88,6 +91,7 @@ type concreteStore struct {
 	emailVerStorage   emailverification.Storage
 	pwdResetStorage   passwordreset.Storage
 	resourceStorage   resource.Storage
+	commitDepStorage  commitdep.Storage
 	oauthStorage      oauthidentity.Storage
 	apiTokenStorage   apitoken.Storage
 	deviceStorage     devicegrant.Storage
@@ -116,6 +120,7 @@ func (s *concreteStore) Notification() notification.Storage           { return s
 func (s *concreteStore) EmailVerification() emailverification.Storage { return s.emailVerStorage }
 func (s *concreteStore) PasswordReset() passwordreset.Storage         { return s.pwdResetStorage }
 func (s *concreteStore) Resource() resource.Storage                   { return s.resourceStorage }
+func (s *concreteStore) CommitDep() commitdep.Storage                 { return s.commitDepStorage }
 func (s *concreteStore) OAuthIdentity() oauthidentity.Storage         { return s.oauthStorage }
 func (s *concreteStore) APIToken() apitoken.Storage                   { return s.apiTokenStorage }
 func (s *concreteStore) DeviceGrant() devicegrant.Storage             { return s.deviceStorage }
@@ -147,6 +152,7 @@ func New(c config.DB, logger *log.LoggerWrapper) (Store, error) {
 	}
 
 	pgRes := resourcepg.NewResource(pool)
+	pgCommitDep := commitdeppg.NewCommitDep(pool)
 	return &concreteStore{
 		uow:               NewUnitOfWork(pool),
 		userStorage:       userpg.New(pool),
@@ -154,6 +160,7 @@ func New(c config.DB, logger *log.LoggerWrapper) (Store, error) {
 		moduleStorage:     modulepg.New(pool, pgRes),
 		commitStorage:     commitpg.New(pool, pgRes),
 		resourceStorage:   pgRes,
+		commitDepStorage:  pgCommitDep,
 		opaBindingStorage: opabindingpg.New(pool),
 		sdkJobStorage:     sdkjobpg.New(pool),
 		orgStorage:        orgpg.New(pool),
@@ -216,6 +223,7 @@ func NewSQLite(cfg config.Config, logger *log.LoggerWrapper) (Store, error) {
 	}
 
 	sqRes := resourcesq.NewResource(sqlDB)
+	sqCommitDep := commitdepsq.NewCommitDep(sqlDB)
 	return &concreteStore{
 		uow:               NewSQLiteUnitOfWork(sqlDB),
 		userStorage:       usersq.NewUser(sqlDB),
@@ -223,6 +231,7 @@ func NewSQLite(cfg config.Config, logger *log.LoggerWrapper) (Store, error) {
 		moduleStorage:     modulesq.NewModule(sqlDB, sqRes),
 		commitStorage:     commitsq.NewCommit(sqlDB, sqRes),
 		resourceStorage:   sqRes,
+		commitDepStorage:  sqCommitDep,
 		opaBindingStorage: opabindingsq.NewOPABinding(sqlDB),
 		sdkJobStorage:     sdkjobsq.NewSDKJob(sqlDB),
 		orgStorage:        orgsq.NewOrg(sqlDB),

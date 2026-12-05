@@ -8,6 +8,7 @@ import (
 
 	registryv1alpha1connect "buf.build/gen/go/bufbuild/buf/connectrpc/go/buf/alpha/registry/v1alpha1/registryv1alpha1connect"
 	"buf.build/gen/go/bufbuild/registry/connectrpc/go/buf/registry/module/v1/modulev1connect"
+	"buf.build/gen/go/bufbuild/registry/connectrpc/go/buf/registry/owner/v1/ownerv1connect"
 	"github.com/alipourhabibi/Hades/api/gen/api/auth/v1/authv1connect"
 	"github.com/alipourhabibi/Hades/api/gen/api/authorization/v1/authorizationv1connect"
 	identityv1connect "github.com/alipourhabibi/Hades/api/gen/api/identity/v1/identityv1connect"
@@ -157,6 +158,13 @@ func matrix() []policyRow {
 		{modulev1connect.GraphServiceGetGraphProcedure, credOptional, guardOPA, ""},
 		{modulev1connect.DownloadServiceDownloadProcedure, credOptional, guardOPA, ""},
 		{modulev1connect.UploadServiceUploadProcedure, credPAT, guardOPA, "module:push per module, batched; PAT-only so a stolen browser session cannot push"},
+		// Resolves an owner id to a name, which is what lets a client build a
+		// module's full name. Public, like the native GetUser and GetOrg it
+		// reads the same rows as, and optional-auth rather than no-auth so an
+		// anonymous `buf dep update` on a public module works while a caller
+		// with a token is still identified. buf.registry.owner.v1 has no email
+		// field, so there is nothing to redact.
+		{ownerv1connect.OwnerServiceGetOwnersProcedure, credOptional, guardPublic, "username, description and URL, all of which every module page already shows"},
 		{modulev1connect.ModuleServiceListModulesProcedure, credAny, guardUnimplemented, "not implemented by the adapter, so it carries no interceptor exemption: an exemption would describe a method that does not exist"},
 		{modulev1connect.ModuleServiceCreateModulesProcedure, credAny, guardUnimplemented, "native CreateModuleByName is the supported route"},
 		{modulev1connect.ModuleServiceUpdateModulesProcedure, credAny, guardUnimplemented, "native UpdateModule is the supported route"},

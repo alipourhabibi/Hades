@@ -41,11 +41,31 @@ func (m *ModuleStorage) Create(
 	lintPreset registryv1.LintPreset,
 	breakingEnabled bool,
 ) (*registryv1.Module, error) {
+	// The insert cannot RETURNING the owner's username, so the inserted row is
+	// joined to users here.
+	//
+	// The select reads from the CTE, not from modules. A data-modifying CTE is
+	// not visible to the rest of the statement's snapshot in PostgreSQL, so
+	// "SELECT ... FROM modules WHERE id = (SELECT id FROM inserted)" finds
+	// nothing at all. The parity suite caught it; SQLite, which does the insert
+	// and the read as two statements, was unaffected.
 	query := `
-INSERT INTO modules (
-  name, owner_id, visibility, state, description, url, default_label_name, default_branch, lint_preset, breaking_enabled
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, create_time, update_time, name, owner_id, visibility, state, description, url, default_label_name, default_branch, lint_preset, breaking_enabled`
+WITH inserted AS (
+  INSERT INTO modules (
+    name, owner_id, visibility, state, description, url, default_label_name, default_branch, lint_preset, breaking_enabled
+  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+  RETURNING id, create_time, update_time, name, owner_id, visibility, state,
+            description, url, default_label_name, default_branch, lint_preset, breaking_enabled
+)
+SELECT
+  inserted.id, inserted.create_time, inserted.update_time,
+  inserted.name, inserted.owner_id, owner.username,
+  inserted.visibility, inserted.state,
+  inserted.description, inserted.url,
+  inserted.default_label_name, inserted.default_branch,
+  inserted.lint_preset, inserted.breaking_enabled
+FROM inserted
+JOIN users AS owner ON owner.id = inserted.owner_id`
 
 	row := m.q(ctx).QueryRow(ctx, query, name, ownerId, visibility, state, description, url, defaultLabelName, defaultBranch, lintPreset, breakingEnabled)
 	mod, err := scanModuleRow(row)
@@ -65,7 +85,7 @@ func scanModuleRow(row interface {
 	var createTime, updateTime time.Time
 	err := row.Scan(
 		&mod.Id, &createTime, &updateTime,
-		&mod.Name, &mod.OwnerId,
+		&mod.Name, &mod.OwnerId, &mod.OwnerName,
 		&mod.Visibility, &mod.State,
 		&mod.Description, &mod.Url,
 		&mod.DefaultLabelName, &mod.DefaultBranch,
@@ -79,15 +99,20 @@ func scanModuleRow(row interface {
 	return mod, nil
 }
 
+// The owner join is unconditional. name is the module alone now, and a module
+// is not usable without its owner: the git path, the authorization domain and
+// every URL are all "owner/module". Fetching the owner separately would be a
+// second round trip on every read.
 const moduleSelectColumns = `
 SELECT
   modules.id, modules.create_time, modules.update_time,
-  modules.name, modules.owner_id,
+  modules.name, modules.owner_id, owner.username,
   modules.visibility, modules.state,
   modules.description, modules.url,
   modules.default_label_name, modules.default_branch,
   modules.lint_preset, modules.breaking_enabled
-FROM modules`
+FROM modules
+JOIN users AS owner ON owner.id = modules.owner_id`
 
 func (m *ModuleStorage) Update(ctx context.Context, req *registryv1.UpdateModuleRequest) (*registryv1.Module, error) {
 	// Convert optional enum pointers to *int32 so pgx sends NULL for unset fields.
@@ -123,10 +148,11 @@ SET
 FROM users
 WHERE users.id = modules.owner_id AND users.username = $1 AND modules.name = $2
 RETURNING modules.id, modules.create_time, modules.update_time, modules.name, modules.owner_id,
+          users.username,
           modules.visibility, modules.state, modules.description, modules.url,
           modules.default_label_name, modules.default_branch, modules.lint_preset, modules.breaking_enabled`
 
-	row := m.q(ctx).QueryRow(ctx, query, req.Owner, req.Owner+"/"+req.Name, req.Description, vis, lint, req.BreakingEnabled)
+	row := m.q(ctx).QueryRow(ctx, query, req.Owner, req.Name, req.Description, vis, lint, req.BreakingEnabled)
 	return scanModuleRow(row)
 }
 
@@ -144,8 +170,7 @@ func (m *ModuleStorage) ListModules(ctx context.Context, ownerUsername string, l
 		args = []interface{}{limit, offset}
 	} else {
 		query = moduleSelectColumns + `
-JOIN users ON users.id = modules.owner_id
-WHERE users.username = $1
+WHERE owner.username = $1
 ORDER BY modules.create_time DESC LIMIT $2 OFFSET $3`
 		args = []interface{}{ownerUsername, limit, offset}
 	}
@@ -169,10 +194,9 @@ ORDER BY modules.create_time DESC LIMIT $2 OFFSET $3`
 
 func (m *ModuleStorage) GetModuleByOwnerAndName(ctx context.Context, owner, name string) (*registryv1.Module, error) {
 	query := moduleSelectColumns + `
-JOIN users ON users.id = modules.owner_id
-WHERE users.username = $1 AND modules.name = $2`
+WHERE owner.username = $1 AND modules.name = $2`
 
-	rows, err := m.q(ctx).Query(ctx, query, owner, owner+"/"+name)
+	rows, err := m.q(ctx).Query(ctx, query, owner, name)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +217,8 @@ func (m *ModuleStorage) GetModulesByRefs(ctx context.Context, refs ...*registryv
 				moduleSelectColumns+` WHERE modules.id = $1`, ref.Id)
 		} else {
 			row = m.q(ctx).QueryRow(ctx,
-				moduleSelectColumns+` WHERE modules.name = $1`, ref.Owner+"/"+ref.Module)
+				moduleSelectColumns+` WHERE owner.username = $1 AND modules.name = $2`,
+				ref.Owner, ref.Module)
 		}
 		mod, err := scanModuleRow(row)
 		if err != nil {
@@ -222,13 +247,22 @@ var _ module.Storage = (*ModuleStorage)(nil)
 // caller holds a role binding whose domain is either the module's full name or
 // the module's owning namespace ("owner/*"). Those are exactly the domain forms
 // AddBasicRoles, AddOrgOwner and AddOrgMemberBinding write.
+// The domain is computed from the owner's username and the module name rather
+// than read out of one column. The stored binding values are unchanged:
+// "alice/foo" and "alice/*" are what they were, and what the OPA policy still
+// matches on. Only the left-hand side of the comparison moved, from a single
+// denormalised column to the two columns that replaced it.
+//
+// owner is the alias moduleSelectColumns joins, so this predicate can only be
+// used with that select.
 const visibilityPredicate = `(
     modules.visibility = 1
     OR ($SUBJECT_ID <> '' AND modules.owner_id::text = $SUBJECT_ID)
     OR ($SUBJECT <> '' AND EXISTS (
         SELECT 1 FROM opa_role_bindings b
         WHERE b.subject = $SUBJECT
-          AND (b.domain = modules.name OR b.domain = split_part(modules.name, '/', 1) || '/*')
+          AND (b.domain = owner.username || '/' || modules.name
+               OR b.domain = owner.username || '/*')
     ))
 )`
 
@@ -250,8 +284,7 @@ func (m *ModuleStorage) ListVisibleModules(ctx context.Context, ownerUsername, s
 		args = append(args, limit, offset)
 	} else {
 		query = moduleSelectColumns + `
-JOIN users ON users.id = modules.owner_id
-WHERE users.username = $3 AND ` + predicate + `
+WHERE owner.username = $3 AND ` + predicate + `
 ORDER BY modules.create_time DESC LIMIT $4 OFFSET $5`
 		args = append(args, ownerUsername, limit, offset)
 	}

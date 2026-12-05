@@ -8,6 +8,8 @@ import (
 	modulev1 "buf.build/gen/go/bufbuild/registry/protocolbuffers/go/buf/registry/module/v1"
 	"connectrpc.com/connect"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/internal/hades/server/commit"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,11 +17,15 @@ import (
 
 type fakeGraphProvider struct {
 	commits []*registryv1.Commit
+	edges   []commitdep.Edge
 	err     error
 }
 
-func (f *fakeGraphProvider) GetGraph(_ context.Context, _ []string, _ []*registryv1.ModuleRef) ([]*registryv1.Commit, error) {
-	return f.commits, f.err
+func (f *fakeGraphProvider) GetGraph(_ context.Context, _ []string, _ []*registryv1.ModuleRef) (*commit.Graph, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &commit.Graph{Commits: f.commits, Edges: f.edges}, nil
 }
 
 type fakeResourceResolver struct {
@@ -67,7 +73,7 @@ func TestGetGraph_HandlerError(t *testing.T) {
 }
 
 func TestGetGraph_ConvertsResult(t *testing.T) {
-	commits := []*registryv1.Commit{{Id: "c1", CommitHash: "abc123", Digest: &registryv1.Digest{}}}
+	commits := []*registryv1.Commit{testCommit()}
 	s := newServer(&fakeGraphProvider{commits: commits})
 	req := connect.NewRequest(&modulev1.GetGraphRequest{
 		ResourceRefs: []*modulev1.ResourceRef{resourceRef("alice", "m")},
@@ -76,6 +82,7 @@ func TestGetGraph_ConvertsResult(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.Msg.Graph)
 	assert.Len(t, resp.Msg.Graph.Commits, 1)
+	requireValidResponse(t, resp.Msg)
 }
 
 func TestGetGraph_EmptyRequest(t *testing.T) {
@@ -98,7 +105,7 @@ func TestGetGraph_PropagatesAnyError(t *testing.T) {
 }
 
 func TestGetGraph_IDRefCommitType(t *testing.T) {
-	commits := []*registryv1.Commit{{Id: "c1", Digest: &registryv1.Digest{}}}
+	commits := []*registryv1.Commit{testCommit()}
 	s := newServerWithResolver(
 		&fakeGraphProvider{commits: commits},
 		&fakeResourceResolver{rt: resource.ResourceTypeCommit},
@@ -112,7 +119,7 @@ func TestGetGraph_IDRefCommitType(t *testing.T) {
 }
 
 func TestGetGraph_IDRefModuleType(t *testing.T) {
-	commits := []*registryv1.Commit{{Id: "c1", Digest: &registryv1.Digest{}}}
+	commits := []*registryv1.Commit{testCommit()}
 	s := newServerWithResolver(
 		&fakeGraphProvider{commits: commits},
 		&fakeResourceResolver{rt: resource.ResourceTypeModule},

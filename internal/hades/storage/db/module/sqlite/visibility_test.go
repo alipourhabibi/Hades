@@ -10,6 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 )
 
 // The visibility pre-filter is security-adjacent: if it admits a module the
@@ -65,11 +66,14 @@ func seedVisibilityFixture(t *testing.T, db *sql.DB) {
 		INSERT INTO users (id, username) VALUES
 			('u-alice', 'alice'), ('u-bob', 'bob'), ('u-org', 'acme');
 
+		-- Bare names. The owner comes from owner_id, and the predicate computes
+		-- the binding domain by joining the two. The stored binding values are
+		-- unchanged: they are still "alice/*" and "bob/private".
 		INSERT INTO modules (id, name, owner_id, visibility) VALUES
-			('m-pub',        'alice/public',  'u-alice', ?),
-			('m-alice-priv', 'alice/private', 'u-alice', ?),
-			('m-bob-priv',   'bob/private',   'u-bob',   ?),
-			('m-org-priv',   'acme/private',  'u-org',   ?);
+			('m-pub',        'public',  'u-alice', ?),
+			('m-alice-priv', 'private', 'u-alice', ?),
+			('m-bob-priv',   'private', 'u-bob',   ?),
+			('m-org-priv',   'private', 'u-org',   ?);
 
 		INSERT INTO opa_role_bindings (id, subject, role, domain) VALUES
 			('b-alice', 'alice', 'owner', 'alice/*');
@@ -77,10 +81,13 @@ func seedVisibilityFixture(t *testing.T, db *sql.DB) {
 	require.NoError(t, err)
 }
 
+// names returns "owner/module" for each result, which is what the assertions
+// below are about: the binding domain is that shape, and the point of these
+// tests is which owner's modules a binding reaches.
 func names(mods []*registryv1.Module) []string {
 	out := make([]string, 0, len(mods))
 	for _, m := range mods {
-		out = append(out, m.Name)
+		out = append(out, module.FullName(m))
 	}
 	return out
 }

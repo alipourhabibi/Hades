@@ -22,6 +22,19 @@ type Server struct {
 	// control: with no entries the transport peer address is always used.
 	TrustedProxies []string `json:"trustedProxies" yaml:"trustedProxies"`
 
+	// ValidateResponses runs protovalidate over every outbound response and
+	// fails the call when a response breaks its own schema.
+	//
+	// Off by default, and it must stay off in production: validating a
+	// DownloadResponse walks every file in the module. Turn it on in
+	// development and in the E2E harness, where the cost does not matter and
+	// the check is worth a great deal.
+	//
+	// The request interceptor validates what clients send. Nothing validated
+	// what the server sent back, which is how the buf endpoints came to emit
+	// ids their own validator rejects (E2E-036).
+	ValidateResponses bool `json:"validateResponses" yaml:"validateResponses"`
+
 	// ReadHeaderTimeout bounds how long a client may take to send request
 	// headers. Zero uses a built-in default; see internal/hades/run.go.
 	ReadHeaderTimeout time.Duration `json:"readHeaderTimeout" yaml:"readHeaderTimeout"`

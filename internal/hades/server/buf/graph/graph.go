@@ -21,7 +21,7 @@ import (
 // graphProvider is the interface the Server delegates to.
 // graph.Handler satisfies it; tests can provide a fake.
 type graphProvider interface {
-	GetGraph(ctx context.Context, commitIDs []string, moduleRefs []*registryv1.ModuleRef) ([]*registryv1.Commit, error)
+	GetGraph(ctx context.Context, commitIDs []string, moduleRefs []*registryv1.ModuleRef) (*commit.Graph, error)
 }
 
 // resourceResolver resolves a resource UUID to its type.
@@ -84,14 +84,12 @@ func (s *Server) GetGraph(ctx context.Context, req *connect.Request[modulev1.Get
 		return nil, err
 	}
 
-	moduleV1Commits := make([]*modulev1.Commit, 0, len(result))
-	for _, c := range result {
-		moduleV1Commits = append(moduleV1Commits, dto.ToCommitPB(c))
+	graph, err := dto.ToBufGraphPB(&dto.Graph{Commits: result.Commits, Edges: result.Edges})
+	if err != nil {
+		return nil, err
 	}
 
 	return &connect.Response[modulev1.GetGraphResponse]{
-		Msg: &modulev1.GetGraphResponse{
-			Graph: &modulev1.Graph{Commits: moduleV1Commits},
-		},
+		Msg: &modulev1.GetGraphResponse{Graph: graph},
 	}, nil
 }

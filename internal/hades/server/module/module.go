@@ -25,6 +25,8 @@ import (
 	gitstorage "github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/utils/connerr"
 	"github.com/alipourhabibi/Hades/utils/log"
+	"github.com/alipourhabibi/Hades/utils/paths"
+	"github.com/alipourhabibi/Hades/utils/shake256"
 	"github.com/google/uuid"
 )
 
@@ -281,6 +283,15 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 	}
 	breakingEnabled := in.Msg.BreakingEnabled
 
+	// The label a commit gets when the client names none. Hades has no label
+	// service yet, so it follows the branch, which is defaulted above.
+	//
+	// This was passed as "" on every create. Both column definitions carry a
+	// default and neither ever applied, because the insert always names the
+	// column: the same shape as E2E-037. buf marks the field required, so every
+	// Module we returned broke its own schema, and nothing checked.
+	defaultLabelName := in.Msg.DefaultBranch
+
 	bsrName := moduleFullName
 	if s.registryHost != "" {
 		bsrName = s.registryHost + "/" + moduleFullName
@@ -294,6 +305,31 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 		{Path: "README.md", Content: []byte("")},
 		{Path: "buf.yaml", Content: []byte(bufYAML)},
 	}
+
+	// The seeded commit gets a real b5 digest, over the same file set a push
+	// would digest.
+	//
+	// buf marks Commit.digest required and rejects an empty value with
+	// "expected 64 bytes, got 0", so a commit without one cannot go on the buf
+	// wire at all: a module that had been created and never pushed to could not
+	// be read there, and could not be depended on.
+	//
+	// paths.GetPath is what makes this match. It keeps .proto files and the doc
+	// and licence files, and drops buf.yaml, which is the same set buf digests:
+	// its getStorageMatcher is .proto, LICENSE and the first of buf.md,
+	// README.md, README.markdown. Digesting buf.yaml here would produce a value
+	// no client could reproduce.
+	//
+	// There are no dependencies at creation time, so none are folded in.
+	initialDigest, err := shake256.DigestFiles(paths.GetPath(initialFiles))
+	if err != nil {
+		s.logger.Error("failed to digest the initial files", "error", err,
+			"procedure", "CreateModule", "module", moduleFullName)
+		return nil, connerr.Internal("failed to digest the initial module contents")
+	}
+	// The column holds the hex text without the algorithm prefix, the same as a
+	// pushed commit.
+	initialDigestHex, _ := strings.CutPrefix(initialDigest.String(), "shake256:")
 	// Write a 'pending' log entry (auto-committed, outside the UoW) so that the
 	// background cleanup job can compensate if the server crashes mid-operation.
 	var logID uuid.UUID
@@ -347,13 +383,15 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 	result, err := s.uow.Do(ctx, func(txCtx context.Context) (interface{}, error) {
 		module, err := s.moduleDBStorage.Create(
 			txCtx,
-			moduleFullName,
+			// The module name alone. moduleFullName stays the git repository
+			// path and the authorization domain, which are both "owner/module".
+			in.Msg.Name,
 			ownerID,
 			in.Msg.Visibility,
 			registrypbv1.ModuleState_MODULE_STATE_ACTIVE,
 			in.Msg.Description,
 			"",
-			"",
+			defaultLabelName,
 			in.Msg.DefaultBranch,
 			lintPreset,
 			breakingEnabled,
@@ -369,7 +407,7 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 			user.Id,
 			module.Id,
 			registrypbv1.DigestType_DIGEST_TYPE_B5,
-			"",
+			initialDigestHex,
 			user.Id,
 			"",
 		); err != nil {

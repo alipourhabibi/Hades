@@ -55,10 +55,9 @@ type CIRun struct {
 	CommitHash string `protobuf:"bytes,3,opt,name=commit_hash,json=commitHash,proto3" json:"commit_hash,omitempty"`
 	// True when no lint violations were found.
 	LintPassed bool `protobuf:"varint,4,opt,name=lint_passed,json=lintPassed,proto3" json:"lint_passed,omitempty"`
-	// True when no breaking changes were detected relative to the previous
-	// commit. Read it together with breaking_ran: when breaking_ran is false
-	// this field is true because nothing was compared, not because a comparison
-	// came back clean.
+	// True when a breaking-change comparison ran against the previous commit and
+	// found nothing. False when no comparison happened, which is the same value
+	// breaking_ran carries.
 	BreakingPassed bool `protobuf:"varint,5,opt,name=breaking_passed,json=breakingPassed,proto3" json:"breaking_passed,omitempty"`
 	// Lint error messages. Empty when lint_passed is true.
 	LintErrors []string `protobuf:"bytes,6,rep,name=lint_errors,json=lintErrors,proto3" json:"lint_errors,omitempty"`

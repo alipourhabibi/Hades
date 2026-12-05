@@ -42,8 +42,11 @@ func (c *SQLiteCommitStorage) Create(ctx context.Context, id uuid.UUID, commitHa
 	_, err := c.q(ctx).ExecContext(ctx, `
 INSERT INTO commits (id, commit_hash, owner_id, module_id, digest_type, digest_value, created_by_user_id, source_control_url)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		sqlutil.UUID(id), commitHash, ownerId, moduleId,
-		digestType, digestValue, createdByUserId, sourceControlUrl)
+		// Every id normalised on the way in. owner_id, module_id and
+		// created_by_user_id were bound raw, so the column held whichever
+		// spelling the caller had and a join could miss.
+		sqlutil.UUID(id), commitHash, sqlutil.ID(ownerId), sqlutil.ID(moduleId),
+		digestType, digestValue, sqlutil.ID(createdByUserId), sourceControlUrl)
 	if err != nil {
 		return err
 	}
@@ -54,7 +57,7 @@ func scanSQLiteCommitRows(rows *sql.Rows) ([]*registryv1.Commit, error) {
 	var commits []*registryv1.Commit
 	for rows.Next() {
 		cmt := &registryv1.Commit{Digest: &registryv1.Digest{}}
-		var ownerName, moduleName string
+		var ownerName, moduleName, moduleOwnerName string
 		var createTime, updateTime sqltypes.Time
 		// digest_value is hex text in the column and raw bytes on the wire.
 		var digestHex *string
@@ -63,7 +66,7 @@ func scanSQLiteCommitRows(rows *sql.Rows) ([]*registryv1.Commit, error) {
 			&cmt.OwnerId, &cmt.ModuleId,
 			&cmt.Digest.Type, &digestHex,
 			&cmt.CreatedByUserId, &cmt.SourceControlUrl,
-			&ownerName, &moduleName,
+			&ownerName, &moduleName, &moduleOwnerName,
 		); err != nil {
 			return nil, err
 		}
@@ -75,7 +78,10 @@ func scanSQLiteCommitRows(rows *sql.Rows) ([]*registryv1.Commit, error) {
 		cmt.CreateTime = timestamppb.New(createTime.V)
 		cmt.UpdateTime = timestamppb.New(updateTime.V)
 		cmt.Owner = &identityv1.User{Username: ownerName}
-		cmt.Module = &registryv1.Module{Name: moduleName}
+		// OwnerName as well as Name. module.FullName joins the two, and the git
+		// repository lives at <root>/<owner>/<module>: a Module with no owner
+		// here resolves to a path one level up.
+		cmt.Module = &registryv1.Module{Name: moduleName, OwnerName: moduleOwnerName}
 		commits = append(commits, cmt)
 	}
 	return commits, rows.Err()
@@ -85,10 +91,14 @@ const sqliteCommitJoinCols = `
   c.id, c.commit_hash, c.create_time, c.update_time,
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
-  u.username, m.name
+  u.username, m.name, mo.username
 FROM commits c
 JOIN users u ON u.id = c.owner_id
-JOIN modules m ON m.id = c.module_id`
+JOIN modules m ON m.id = c.module_id
+-- The module's owner, joined explicitly rather than reused from c.owner_id.
+-- The two are the same value today, and a commit that carried a different one
+-- would silently produce the wrong repository path.
+JOIN users mo ON mo.id = m.owner_id`
 
 func (c *SQLiteCommitStorage) GetCommitById(ctx context.Context, id string) (*registryv1.Commit, error) {
 	// SQLite stores identifiers without hyphens; see sqlutil.ID.
@@ -104,16 +114,17 @@ SELECT
   c.id, c.commit_hash, c.create_time, c.update_time,
   c.owner_id, c.module_id, c.digest_type, c.digest_value,
   c.created_by_user_id, c.source_control_url,
-  m.id, m.create_time, m.update_time, m.name, m.owner_id,
+  m.id, m.create_time, m.update_time, m.name, m.owner_id, mo.username,
   m.visibility, m.description, m.default_branch, m.state, m.url, m.default_label_name
 FROM commits c
 LEFT JOIN modules m ON m.id = c.module_id
+LEFT JOIN users mo ON mo.id = m.owner_id
 WHERE c.id = ?`, id).Scan(
 		&cmt.Id, &cmt.CommitHash, &createTime, &updateTime,
 		&cmt.OwnerId, &cmt.ModuleId, &cmt.Digest.Type, &digestHex,
 		&cmt.CreatedByUserId, &cmt.SourceControlUrl,
 		&cmt.Module.Id, &mCreateTime, &mUpdateTime,
-		&cmt.Module.Name, &cmt.Module.OwnerId,
+		&cmt.Module.Name, &cmt.Module.OwnerId, &cmt.Module.OwnerName,
 		&cmt.Module.Visibility, &cmt.Module.Description,
 		&cmt.Module.DefaultBranch, &cmt.Module.State,
 		&cmt.Module.Url, &cmt.Module.DefaultLabelName,
@@ -195,9 +206,9 @@ func (c *SQLiteCommitStorage) GetCommitByOwnerModule(ctx context.Context, module
 			// this with an explicit sequence.
 			rows, err = c.q(ctx).QueryContext(ctx, `
 SELECT `+sqliteCommitJoinCols+`
-WHERE m.name = ?
+WHERE mo.username = ? AND m.name = ?
 ORDER BY c.create_time DESC, c.rowid DESC
-LIMIT 1`, ref.Owner+"/"+ref.Module)
+LIMIT 1`, ref.Owner, ref.Module)
 		}
 		if err != nil {
 			return nil, err

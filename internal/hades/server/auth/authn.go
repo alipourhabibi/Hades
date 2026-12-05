@@ -65,10 +65,15 @@ func (s *Server) Register(ctx context.Context, in *connect.Request[v1.RegisterRe
 	// account into a dead end: the row exists, and every module created under
 	// it fails, permanently, with an error that names none of this.
 	//
-	// constants.ValidateName is the same check module names get, and its
-	// documentation already claimed to cover usernames and organisation names.
-	// It subsumes the reserved-name test that used to be here.
-	if err := constants.ValidateName(username); err != nil {
+	// constants.ValidateOwnerName is ValidateName plus the shape buf requires of
+	// an owner name. It subsumes the reserved-name test that used to be here.
+	//
+	// The buf half matters because a username reaches the buf wire as
+	// buf.registry.owner.v1.User.name, which is patterned. "foo_bar" and "9foo"
+	// registered happily and then produced an Owner response that Hades' own
+	// validator rejected, so the account could never own a module a buf client
+	// depended on.
+	if err := constants.ValidateOwnerName(username); err != nil {
 		return nil, connerr.InvalidArgument("user " + err.Error())
 	}
 	if emailAddr == "" {

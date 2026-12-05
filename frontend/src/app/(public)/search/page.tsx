@@ -10,7 +10,8 @@ import PageHeader from '@/components/ui/PageHeader';
 import { IconSearch, IconBox, IconGlobe, IconLock, IconUser, IconBuilding } from '@/components/icons';
 import { rpcFetch } from '@/lib/rpc';
 
-interface Module { id: string; name: string; ownerId: string; visibility: string | number; description?: string; updateTime?: string; }
+// ownerName and name are the two halves of a module path; name is the module alone.
+interface Module { id: string; name: string; ownerName: string; ownerId: string; visibility: string | number; description?: string; updateTime?: string; }
 interface UserResult { id: string; username: string; description?: string; email?: string; }
 interface OrgResult { id: string; username: string; description?: string; }
 
@@ -151,9 +152,8 @@ function SearchContent() {
                 {typeFilter === 'all' && sectionLabel('Modules')}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {visibleModules.map(mod => {
-                    const parts = mod.name.split('/');
-                    const ownerName = parts[0];
-                    const modName = parts.slice(1).join('/');
+                    const ownerName = mod.ownerName;
+                    const modName = mod.name;
                     return (
                       <Card key={mod.id} hover onClick={() => router.push(`/${ownerName}/${modName}`)} style={{ padding: '14px 18px' }}>
                         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>

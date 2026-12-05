@@ -19,7 +19,7 @@ import (
 // uploadProvider is the interface the Server delegates to.
 // upload.Handler satisfies it; tests can provide a fake.
 type uploadProvider interface {
-	Upload(ctx context.Context, contents []*registryv1.UploadRequestContent) ([]*registryv1.Commit, error)
+	Upload(ctx context.Context, req *registryv1.UploadRequest) ([]*registryv1.Commit, error)
 }
 
 // Server is the buf.build protocol adapter for upload.
@@ -46,14 +46,23 @@ func (s *Server) Upload(ctx context.Context, req *connect.Request[modulev1.Uploa
 		contents = append(contents, dto.FromUploadContentPB(r))
 	}
 
-	commits, err := s.handler.Upload(ctx, contents)
+	// dep_commit_ids travels with the request, not with a content entry, so it
+	// is carried across as buf sent it.
+	commits, err := s.handler.Upload(ctx, &registryv1.UploadRequest{
+		Contents:     contents,
+		DepCommitIds: req.Msg.GetDepCommitIds(),
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	responseCommits := make([]*modulev1.Commit, 0, len(commits))
 	for _, v := range commits {
-		responseCommits = append(responseCommits, dto.ToCommitPB(v))
+		cmt, err := dto.ToCommitPB(v)
+		if err != nil {
+			return nil, err
+		}
+		responseCommits = append(responseCommits, cmt)
 	}
 
 	return &connect.Response[modulev1.UploadResponse]{

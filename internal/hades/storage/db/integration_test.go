@@ -15,6 +15,7 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
+	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/sdkjob"
 	"github.com/alipourhabibi/Hades/utils/log"
 	"github.com/google/uuid"
@@ -199,9 +200,9 @@ func TestModuleVisibilityFilterAcrossBackends(t *testing.T) {
 		alice := mustUser(t, store, "alice", "alice@example.com")
 		bob := mustUser(t, store, "bob", "bob@example.com")
 
-		mustModule(t, store, "alice/public", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
-		mustModule(t, store, "alice/private", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE)
-		mustModule(t, store, "bob/private", bob.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE)
+		mustModule(t, store, "public", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
+		mustModule(t, store, "private", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE)
+		mustModule(t, store, "private", bob.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE)
 
 		anon, err := store.Module().ListVisibleModules(ctx, "", "", "", 50, 0)
 		require.NoError(t, err)
@@ -219,7 +220,7 @@ func TestCommitJoinsOwnerAndModule(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		module := mustModule(t, store, "alice/mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
+		module := mustModule(t, store, "mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
 
 		id := uuid.New()
 		hash := "abcdef1234567890abcdef1234567890abcdef12"
@@ -229,7 +230,9 @@ func TestCommitJoinsOwnerAndModule(t *testing.T) {
 		byHash, err := store.Commit().GetByHash(ctx, hash)
 		require.NoError(t, err)
 		assert.Equal(t, "alice", byHash.Owner.Username, "the owner join must populate the username")
-		assert.Equal(t, "alice/mymod", byHash.Module.Name)
+		assert.Equal(t, "mymod", byHash.Module.Name)
+		assert.Equal(t, "alice", byHash.Module.OwnerName,
+			"the module owner join must populate the name used for the git path")
 		assert.Equal(t, alice.Id, byHash.CreatedByUserId)
 
 		byPrefix, err := store.Commit().GetByHashPrefix(ctx, hash[:8])
@@ -251,7 +254,7 @@ func TestCommitListPagination(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		module := mustModule(t, store, "alice/mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
+		module := mustModule(t, store, "mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
 
 		for i := 0; i < 3; i++ {
 			require.NoError(t, store.Commit().Create(ctx, uuid.New(),
@@ -425,7 +428,7 @@ func TestUnitOfWorkRollsBackEveryWrite(t *testing.T) {
 		alice := mustUser(t, store, "alice", "alice@example.com")
 
 		_, err := store.Do(ctx, func(txCtx context.Context) (interface{}, error) {
-			if _, err := store.Module().Create(txCtx, "alice/doomed", alice.Id,
+			if _, err := store.Module().Create(txCtx, "doomed", alice.Id,
 				registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC,
 				registryv1.ModuleState_MODULE_STATE_ACTIVE, "", "", "", "main",
 				registryv1.LintPreset_LINT_PRESET_DEFAULT, false); err != nil {
@@ -446,7 +449,7 @@ func TestUnitOfWorkCommitsEveryWrite(t *testing.T) {
 		alice := mustUser(t, store, "alice", "alice@example.com")
 
 		_, err := store.Do(ctx, func(txCtx context.Context) (interface{}, error) {
-			module, err := store.Module().Create(txCtx, "alice/kept", alice.Id,
+			module, err := store.Module().Create(txCtx, "kept", alice.Id,
 				registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC,
 				registryv1.ModuleState_MODULE_STATE_ACTIVE, "", "", "", "main",
 				registryv1.LintPreset_LINT_PRESET_DEFAULT, false)
@@ -487,10 +490,12 @@ func mustModule(t *testing.T, store db.Store, name, ownerID string, visibility r
 	return module
 }
 
+// moduleNames returns "owner/module" per result. The assertions are about which
+// owner's modules a caller can see, so the owner has to be in the value.
 func moduleNames(modules []*registryv1.Module) []string {
 	out := make([]string, 0, len(modules))
 	for _, m := range modules {
-		out = append(out, m.Name)
+		out = append(out, moduledb.FullName(m))
 	}
 	return out
 }
@@ -518,7 +523,7 @@ func TestStaleJobRecoveryLeavesFreshJobsAlone(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		module := mustModule(t, store, "alice/mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
+		module := mustModule(t, store, "mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
 
 		commitID := uuid.New()
 		require.NoError(t, store.Commit().Create(ctx, commitID, commitHash(1), alice.Id, module.Id,
@@ -555,7 +560,7 @@ func TestSDKJobTerminalStates(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		module := mustModule(t, store, "alice/mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
+		module := mustModule(t, store, "mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
 
 		commitID := uuid.New()
 		require.NoError(t, store.Commit().Create(ctx, commitID, commitHash(2), alice.Id, module.Id,
@@ -597,7 +602,7 @@ func TestMarkFailedAtTheRetryLimitIsDead(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		module := mustModule(t, store, "alice/mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
+		module := mustModule(t, store, "mymod", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC)
 
 		commitID := uuid.New()
 		require.NoError(t, store.Commit().Create(ctx, commitID, commitHash(3), alice.Id, module.Id,

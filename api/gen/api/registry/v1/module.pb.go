@@ -202,11 +202,22 @@ type Module struct {
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
 	// When the module metadata was last updated.
 	UpdateTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=update_time,json=updateTime,proto3" json:"update_time,omitempty"`
-	// Fully qualified module name in the form "{owner}/{module}", lowercase.
-	// Unique across the registry.
+	// Module name alone, lowercase. Unique within an owner, not across the
+	// registry: two owners may each have a module called "foo".
+	//
+	// This used to be the joined "{owner}/{module}". buf wants the module alone
+	// and carries the owner separately, and sending the joined form made a client
+	// build the full name as "host/owner/owner/module". The owner is in
+	// owner_name below; nothing needs to split a string to get either part.
 	Name string `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
 	// UUID of the user or organization that owns this module.
 	OwnerId string `protobuf:"bytes,5,opt,name=owner_id,json=ownerId,proto3" json:"owner_id,omitempty"`
+	// Username of the owner. Set on every module a read returns.
+	//
+	// Present so a caller has both halves without a second lookup. The pair is
+	// what forms a module's path, "{owner_name}/{name}", in URLs, in the git
+	// repository layout and in the authorization domain.
+	OwnerName string `protobuf:"bytes,14,opt,name=owner_name,json=ownerName,proto3" json:"owner_name,omitempty"`
 	// Whether the module is publicly readable or restricted to members.
 	Visibility ModuleVisibility `protobuf:"varint,6,opt,name=visibility,proto3,enum=hades.api.registry.v1.ModuleVisibility" json:"visibility,omitempty"`
 	// Optional human-readable description.
@@ -288,6 +299,13 @@ func (x *Module) GetName() string {
 func (x *Module) GetOwnerId() string {
 	if x != nil {
 		return x.OwnerId
+	}
+	return ""
+}
+
+func (x *Module) GetOwnerName() string {
+	if x != nil {
+		return x.OwnerName
 	}
 	return ""
 }
@@ -926,7 +944,7 @@ var File_api_registry_v1_module_proto protoreflect.FileDescriptor
 
 const file_api_registry_v1_module_proto_rawDesc = "" +
 	"\n" +
-	"\x1capi/registry/v1/module.proto\x12\x15hades.api.registry.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbc\x04\n" +
+	"\x1capi/registry/v1/module.proto\x12\x15hades.api.registry.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xdb\x04\n" +
 	"\x06Module\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12;\n" +
 	"\vcreate_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
@@ -934,7 +952,9 @@ const file_api_registry_v1_module_proto_rawDesc = "" +
 	"\vupdate_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"updateTime\x12\x12\n" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x19\n" +
-	"\bowner_id\x18\x05 \x01(\tR\aownerId\x12G\n" +
+	"\bowner_id\x18\x05 \x01(\tR\aownerId\x12\x1d\n" +
+	"\n" +
+	"owner_name\x18\x0e \x01(\tR\townerName\x12G\n" +
 	"\n" +
 	"visibility\x18\x06 \x01(\x0e2'.hades.api.registry.v1.ModuleVisibilityR\n" +
 	"visibility\x12 \n" +

@@ -10,9 +10,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"buf.build/go/protovalidate"
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
+
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/config"
+	"github.com/alipourhabibi/Hades/internal/buf/dto"
 	authorizationengine "github.com/alipourhabibi/Hades/internal/hades/authorization"
 	"github.com/alipourhabibi/Hades/internal/hades/cache"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
@@ -117,12 +120,14 @@ func TestPushCreatesCommitFilesAndJobs(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	mod := created.Msg.Module
-	assert.Equal(t, "alice/mymod", mod.Name)
+	// Two fields now, and neither needs splitting.
+	assert.Equal(t, "mymod", mod.Name)
+	assert.Equal(t, "alice", mod.OwnerName)
 
-	commits, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	commits, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"},
 		Files:     []*registryv1.File{{Path: "foo/v1/a.proto", Content: []byte(protoFile("foo.v1"))}},
-	}})
+	}}))
 	require.NoError(t, err)
 	require.Len(t, commits, 1)
 
@@ -135,7 +140,8 @@ func TestPushCreatesCommitFilesAndJobs(t *testing.T) {
 	// The commit row is readable through the API's own storage, joined up.
 	stored, err := s.env.DB.Commit().GetByHash(ctx, commits[0].CommitHash)
 	require.NoError(t, err)
-	assert.Equal(t, "alice/mymod", stored.Module.Name)
+	assert.Equal(t, "mymod", stored.Module.Name)
+	assert.Equal(t, "alice", stored.Module.OwnerName)
 	assert.Equal(t, alice.Id, stored.CreatedByUserId)
 
 	// One SDK job per configured generator, enqueued in the same transaction.
@@ -155,14 +161,14 @@ func TestPushIsDeduplicatedByContentDigest(t *testing.T) {
 	mod := s.mustCreateModule(t, ctx, "mymod")
 
 	files := []*registryv1.File{{Path: "foo/v1/a.proto", Content: []byte(protoFile("foo.v1"))}}
-	first, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	first, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"}, Files: files,
-	}})
+	}}))
 	require.NoError(t, err)
 
-	second, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	second, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"}, Files: files,
-	}})
+	}}))
 	require.NoError(t, err)
 
 	assert.Equal(t, first[0].Id, second[0].Id, "identical content resolves to the commit already stored")
@@ -191,16 +197,16 @@ func TestPushReplacesModuleContents(t *testing.T) {
 	_, ctx := s.user(t, "alice")
 	s.mustCreateModule(t, ctx, "mymod")
 
-	_, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	_, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"},
 		Files:     []*registryv1.File{{Path: "foo/v1/a.proto", Content: []byte(protoFile("foo.v1"))}},
-	}})
+	}}))
 	require.NoError(t, err)
 
-	second, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	second, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"},
 		Files:     []*registryv1.File{{Path: "foo/v1/b.proto", Content: []byte(protoFile("foo.v1"))}},
-	}})
+	}}))
 	require.NoError(t, err)
 
 	_, _, err = s.env.Git.GetFile(ctx, "alice/mymod", second[0].CommitHash, "foo/v1/b.proto")
@@ -220,10 +226,10 @@ func TestPushToAnotherUsersModuleIsDenied(t *testing.T) {
 
 	_, bobCtx := s.user(t, "bob")
 
-	_, err := s.upload.Upload(bobCtx, []*registryv1.UploadRequestContent{{
+	_, err := s.upload.Upload(bobCtx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"},
 		Files:     []*registryv1.File{{Path: "foo/v1/a.proto", Content: []byte(protoFile("foo.v1"))}},
-	}})
+	}}))
 
 	assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
 }
@@ -247,12 +253,13 @@ func TestPushNotifiesTheOrgMembers(t *testing.T) {
 		Name: "shared", Owner: "acme", Visibility: registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC,
 	}))
 	require.NoError(t, err)
-	assert.Equal(t, "acme/shared", created.Msg.Module.Name)
+	assert.Equal(t, "shared", created.Msg.Module.Name)
+	assert.Equal(t, "acme", created.Msg.Module.OwnerName)
 
-	_, err = s.upload.Upload(aliceCtx, []*registryv1.UploadRequestContent{{
+	_, err = s.upload.Upload(aliceCtx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "acme", Module: "shared"},
 		Files:     []*registryv1.File{{Path: "foo/v1/a.proto", Content: []byte(protoFile("foo.v1"))}},
-	}})
+	}}))
 	require.NoError(t, err)
 
 	bobNotifications, err := s.env.DB.Notification().ListForUser(context.Background(), bob.Id, 50, 0)
@@ -275,10 +282,10 @@ func TestPushRejectsUnsafePaths(t *testing.T) {
 
 	for _, path := range []string{"../escape.proto", "/absolute.proto", "a/../../b.proto"} {
 		t.Run(path, func(t *testing.T) {
-			_, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+			_, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 				ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"},
 				Files:     []*registryv1.File{{Path: path, Content: []byte(protoFile("foo.v1"))}},
-			}})
+			}}))
 			assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 		})
 	}
@@ -295,9 +302,9 @@ func TestPushEnforcesTheFileCountLimit(t *testing.T) {
 	}
 	s.upload = withUploadLimits(t, s, 2, 0)
 
-	_, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	_, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"}, Files: files,
-	}})
+	}}))
 
 	assert.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
 }
@@ -314,10 +321,10 @@ func TestPushRunsLintAndRecordsTheResult(t *testing.T) {
 	_, ctx := s.user(t, "alice")
 	mod := s.mustCreateModule(t, ctx, "mymod")
 
-	commits, err := s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	commits, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"},
 		Files:     []*registryv1.File{{Path: "foo/v1/a.proto", Content: []byte(protoFile("foo.v1"))}},
-	}})
+	}}))
 	require.NoError(t, err, "a file that satisfies the default preset must push cleanly")
 
 	run, err := s.env.DB.CIRun().GetByModuleAndCommit(ctx, mod.Id, commits[0].CommitHash)
@@ -333,10 +340,10 @@ func TestPushRunsLintAndRecordsTheResult(t *testing.T) {
 	before, err := s.env.DB.Commit().ListByModule(ctx, mod.Id, 50, 0)
 	require.NoError(t, err)
 
-	_, err = s.upload.Upload(ctx, []*registryv1.UploadRequestContent{{
+	_, err = s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
 		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "mymod"},
 		Files:     []*registryv1.File{{Path: "wrong/place/b.proto", Content: []byte(protoFile("totally.unrelated"))}},
-	}})
+	}}))
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 
 	after, err := s.env.DB.Commit().ListByModule(ctx, mod.Id, 50, 0)
@@ -375,4 +382,48 @@ func withUploadLimits(t *testing.T, s *stack, maxFiles int, maxBytes int64) *con
 			MaxUploadBytes: maxBytes,
 		},
 	})
+}
+
+// uploadReq wraps the contents a test pushes.
+//
+// Upload takes the whole request because dep_commit_ids belongs to the push,
+// not to a content entry. No test here declares a dependency, so this keeps the
+// call sites reading as they did.
+func uploadReq(contents []*registryv1.UploadRequestContent) *registryv1.UploadRequest {
+	return &registryv1.UploadRequest{Contents: contents}
+}
+
+// A module that has been created and never pushed to is readable over the buf
+// protocol.
+//
+// buf marks Commit.digest required and rejects an empty value with "expected 64
+// bytes, got 0". The seeded commit carried no digest, so GetCommits, GetGraph
+// and Download on such a module all failed and it could not be depended on.
+//
+// The digest covers the same file set a push would: paths.GetPath keeps the
+// README and drops buf.yaml, matching buf's own matcher.
+func TestFreshModuleHasAUsableDigest(t *testing.T) {
+	s := newStack(t, false)
+	_, ctx := s.user(t, "alice")
+
+	_, err := s.module.CreateModuleByName(ctx, connect.NewRequest(&registryv1.CreateModuleByNameRequest{
+		Name:       "untouched",
+		Visibility: registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC,
+	}))
+	require.NoError(t, err)
+
+	commits, err := s.env.DB.Commit().GetCommitByOwnerModule(ctx,
+		[]*registryv1.ModuleRef{{Owner: "alice", Module: "untouched"}})
+	require.NoError(t, err)
+	require.Len(t, commits, 1, "creating a module seeds one commit")
+
+	// 64 raw bytes once storage has decoded the hex column, which is what buf
+	// requires of a b5 digest.
+	require.Len(t, commits[0].GetDigest().GetValue(), 64,
+		"the seeded commit must carry a real b5 digest")
+
+	// And it converts to a buf Commit that satisfies buf's own rules.
+	got, err := dto.ToCommitPB(commits[0])
+	require.NoError(t, err, "a freshly created module must be readable over the buf protocol")
+	require.NoError(t, protovalidate.Validate(got))
 }

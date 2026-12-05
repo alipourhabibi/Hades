@@ -6,16 +6,20 @@ import (
 )
 
 // ToContentPB converts internal download content to the buf.build wire type.
-func ToContentPB(in *registryv1.DownloadResponseContent) *modulev1.DownloadResponse_Content {
-	files := []*modulev1.File{}
-	for _, f := range in.Files {
+func ToContentPB(in *registryv1.DownloadResponseContent) (*modulev1.DownloadResponse_Content, error) {
+	cmt, err := ToCommitPB(in.GetCommit())
+	if err != nil {
+		return nil, err
+	}
+	files := make([]*modulev1.File, 0, len(in.GetFiles()))
+	for _, f := range in.GetFiles() {
 		files = append(files, &modulev1.File{
-			Path:    f.Path,
-			Content: f.Content,
+			Path:    f.GetPath(),
+			Content: f.GetContent(),
 		})
 	}
 	return &modulev1.DownloadResponse_Content{
-		Commit: ToCommitPB(in.Commit),
+		Commit: cmt,
 		Files:  files,
-	}
+	}, nil
 }

@@ -15,6 +15,7 @@ import (
 
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	notificationdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/notification"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/sdkjob"
 	gitstorage "github.com/alipourhabibi/Hades/internal/hades/storage/git"
@@ -263,7 +264,7 @@ func (w *Worker) process(ctx context.Context, job *sdkjob.SDKJob) {
 	streamStart := time.Now()
 
 	_, blobSpan := tracer.Start(ctx, "sdk.stream_blobs")
-	if err := w.gitStorage.StreamBlobsToDir(ctx, commitRecord.Module.Name, commitRecord.CommitHash, protoDir); err != nil {
+	if err := w.gitStorage.StreamBlobsToDir(ctx, moduledb.FullName(commitRecord.Module), commitRecord.CommitHash, protoDir); err != nil {
 		blobSpan.RecordError(err)
 		blobSpan.SetStatus(codes.Error, "stream blobs")
 		blobSpan.End()

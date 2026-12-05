@@ -65,13 +65,17 @@ func verifyGitStorage(ctx context.Context, logger *log.LoggerWrapper, modules mo
 
 	var missing []string
 	for _, m := range sample {
-		exists, err := local.RepositoryExists(ctx, m.Name)
+		// The repository path is "owner/module", which is module.FullName now
+		// that the two are separate columns. m.Name alone points one level up,
+		// where nothing is, so every module looked missing.
+		fullName := moduledb.FullName(m)
+		exists, err := local.RepositoryExists(ctx, fullName)
 		if err != nil {
-			logger.Warn("could not check module repository", "error", err, "module", m.Name, "git_root", root)
+			logger.Warn("could not check module repository", "error", err, "module", fullName, "git_root", root)
 			continue
 		}
 		if !exists {
-			missing = append(missing, m.Name)
+			missing = append(missing, fullName)
 		}
 	}
 

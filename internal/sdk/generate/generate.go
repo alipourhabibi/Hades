@@ -1,4 +1,4 @@
-// Package generate runs buf generate with a remote plugin to produce SDK
+// Package generate runs buf generate with a local plugin binary to produce SDK
 // source files from .proto inputs. The caller owns the output directory
 // and must remove it when done.
 package generate
@@ -29,7 +29,7 @@ const DefaultTimeout = 3 * time.Minute
 // is marshalled properly as well; this is the second of the two.
 var pluginNamePattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
-// Generator runs buf generate with a configured remote plugin.
+// Generator runs buf generate with a configured local plugin.
 type Generator struct {
 	bufBin  string
 	config  config.GeneratorConfig
@@ -65,7 +65,7 @@ type bufGenTemplateP struct {
 	Opt   string `yaml:"opt,omitempty"`
 }
 
-// Generate runs buf generate with the configured remote plugin against protoDir
+// Generate runs buf generate with the configured local plugin against protoDir
 // and returns the path to the temporary directory containing the generated files.
 //
 // options overrides the configured plugin options when non-empty, so a job that

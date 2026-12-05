@@ -11,6 +11,7 @@ import (
 
 	registryv1alpha1connect "buf.build/gen/go/bufbuild/buf/connectrpc/go/buf/alpha/registry/v1alpha1/registryv1alpha1connect"
 	"buf.build/gen/go/bufbuild/registry/connectrpc/go/buf/registry/module/v1/modulev1connect"
+	"buf.build/gen/go/bufbuild/registry/connectrpc/go/buf/registry/owner/v1/ownerv1connect"
 	"github.com/alipourhabibi/Hades/api/gen/api/auth/v1/authv1connect"
 	"github.com/alipourhabibi/Hades/api/gen/api/authorization/v1/authorizationv1connect"
 	identityv1connect "github.com/alipourhabibi/Hades/api/gen/api/identity/v1/identityv1connect"
@@ -65,6 +66,24 @@ func (s *SchemaRegistryServer) newServerMux() (*http.ServeMux, error) {
 		middleware.NewRequestLoggingInterceptor(s.logger),
 	}
 
+	// Response validation, when it is switched on, goes inside the request
+	// validator and outside the logger, so a response that breaks its schema is
+	// logged as the failure it is. Off in production: see
+	// config.Server.ValidateResponses.
+	//
+	// The mode is logged either way. A run with the flag accidentally off still
+	// passes, and proves less, so the output has to say which one it was.
+	if s.config.Server.ValidateResponses {
+		responseValidate, err := middleware.NewResponseValidateInterceptor()
+		if err != nil {
+			return nil, fmt.Errorf("response validate interceptor: %w", err)
+		}
+		chain = append(chain, responseValidate)
+		s.logger.Info("response validation is on", "server.validateResponses", true)
+	} else {
+		s.logger.Info("response validation is off", "server.validateResponses", false)
+	}
+
 	withAuth := connect.WithInterceptors(chain...)
 
 	reflector := grpcreflect.NewStaticReflector(
@@ -95,6 +114,7 @@ func (s *SchemaRegistryServer) newServerMux() (*http.ServeMux, error) {
 		modulev1connect.UploadServiceName,
 		modulev1connect.GraphServiceName,
 		modulev1connect.DownloadServiceName,
+		ownerv1connect.OwnerServiceName,
 	)
 
 	mux := http.NewServeMux()
@@ -142,6 +162,7 @@ func (s *SchemaRegistryServer) newServerMux() (*http.ServeMux, error) {
 	mux.Handle(modulev1connect.NewUploadServiceHandler(s.serverSet.BufUploadServer, withAuth))
 	mux.Handle(modulev1connect.NewGraphServiceHandler(s.serverSet.BufGraphServer, withAuth))
 	mux.Handle(modulev1connect.NewDownloadServiceHandler(s.serverSet.BufDownloadServer, withAuth))
+	mux.Handle(ownerv1connect.NewOwnerServiceHandler(s.serverSet.BufOwnerServer, withAuth))
 	mux.Handle(registryv1alpha1connect.NewAuthnServiceHandler(s.serverSet.BufAlphaAuthnServer, withAuth))
 
 	if s.serverSet.GoProxyHandler != nil {

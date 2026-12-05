@@ -2,6 +2,7 @@ package content
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -9,11 +10,15 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/cirun"
+	commitdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
+	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	notificationdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/notification"
 	gitstorage "github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/internal/telemetry"
@@ -43,6 +48,9 @@ type uploadWorkItem struct {
 	expectedHead string
 	prevFiles    []*registryv1.File
 	checks       ciResult
+	// sourceControlURL is the link buf sends for the commit that triggered the
+	// push, stored on the commit row.
+	sourceControlURL string
 }
 
 // ciResult records what the pre-push checks actually did, so the outcome can be
@@ -95,7 +103,73 @@ func (h *Handler) checkUploadLimits(files []*registryv1.File) error {
 	return nil
 }
 
-func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadRequestContent) ([]*registryv1.Commit, error) {
+// loadDeps resolves every declared dependency to the files it holds and the b5
+// digest it carries, verifying each one exists on the way.
+//
+// The files are needed because the checks compile the push in a temporary
+// directory. Without them an import of another module cannot resolve and the
+// push is rejected with "imported file does not exist", so no module that
+// depends on another could ever be pushed.
+//
+// The digests are needed because a module's b5 digest covers its dependencies.
+// Without them the server records a digest buf will not accept when it later
+// downloads the module.
+//
+// Returns InvalidArgument for an unknown dependency. A dangling edge makes the
+// graph claim a dependency that cannot be downloaded, which is worse than a
+// refused push.
+func (h *Handler) loadDeps(ctx context.Context, depCommitIDs []string) ([]*registryv1.File, []string, error) {
+	var files []*registryv1.File
+	var digests []string
+	// A diamond puts the same commit in the list twice. Writing it twice is
+	// harmless but reading it twice is not free.
+	seen := make(map[string]struct{}, len(depCommitIDs))
+
+	for _, id := range depCommitIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+
+		cmt, err := h.commitDB.GetCommitById(ctx, id)
+		if err != nil {
+			if errors.Is(err, commitdb.ErrNotFound) {
+				return nil, nil, connerr.InvalidArgument("dependency commit not found: " + id)
+			}
+			h.logger.Error("failed to read a dependency commit", "error", err,
+				"procedure", "Upload", "dep_commit_id", id)
+			return nil, nil, connerr.FromDB(err)
+		}
+		if len(cmt.GetDigest().GetValue()) == 0 {
+			return nil, nil, connerr.InvalidArgument("dependency commit has no digest: " + id)
+		}
+		// buf's string form for a b5 digest. The column holds the raw bytes by
+		// the time storage has decoded it.
+		digests = append(digests, "b5:"+hex.EncodeToString(cmt.GetDigest().GetValue()))
+
+		gitFiles, err := h.gitStorage.ListBlobs(ctx, moduledb.FullName(cmt.Module), cmt.CommitHash)
+		if err != nil {
+			h.logger.Error("failed to read a dependency's files", "error", err,
+				"procedure", "Upload", "dep_commit_id", id, "module", moduledb.FullName(cmt.Module))
+			return nil, nil, connerr.FromDB(err)
+		}
+		for _, f := range gitFiles {
+			files = append(files, &registryv1.File{Path: f.Path, Content: f.Content})
+		}
+	}
+	return files, digests, nil
+}
+
+// Upload pushes one or more modules and records the dependencies the push
+// declares.
+//
+// It takes the whole request rather than just the contents because
+// dep_commit_ids belongs to the push, not to any one content entry, which is
+// how buf sends it. That field was declared on this message and read by
+// nothing, so no dependency edge was ever written.
+func (h *Handler) Upload(ctx context.Context, req *registryv1.UploadRequest) ([]*registryv1.Commit, error) {
+	contents := req.GetContents()
+	depCommitIDs := req.GetDepCommitIds()
 	start := time.Now()
 
 	tracer := telemetry.Tracer("hades/upload")
@@ -159,6 +233,16 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 		}
 	}
 
+	// Resolved once for the push, before anything is written, so a bad
+	// reference costs nothing and the checks below can compile the imports.
+	depFiles, depDigests, err := h.loadDeps(ctx, depCommitIDs)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "resolve dependency commits")
+		telemetry.UploadRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("status", "error")))
+		return nil, err
+	}
+
 	var dedupCommits []*registryv1.Commit
 	var workItems []uploadWorkItem
 	var totalProtoBytes int64
@@ -195,7 +279,7 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 		// update is actually racing against, so it is the thing to compare
 		// against.
 		var expectedHead string
-		if head, err := h.gitStorage.ListCommits(ctx, module[0].Name, module[0].DefaultBranch, 1); err == nil && len(head) > 0 {
+		if head, err := h.gitStorage.ListCommits(ctx, moduledb.FullName(module[0]), module[0].DefaultBranch, 1); err == nil && len(head) > 0 {
 			expectedHead = head[0].SHA
 		} else if err != nil && !errors.Is(err, gitstorage.ErrNotFound) {
 			h.logger.Error("failed to read the module branch head", "error", err, "procedure", "Upload",
@@ -211,7 +295,7 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 		var prevFiles []*registryv1.File
 
 		if !emptyCommit {
-			gitBlobs, err := h.gitStorage.ListBlobs(ctx, module[0].Name, moduleCommit[0].CommitHash)
+			gitBlobs, err := h.gitStorage.ListBlobs(ctx, moduledb.FullName(module[0]), moduleCommit[0].CommitHash)
 			if err != nil {
 				// Typically a repository the git backend cannot open, which is
 				// what a misconfigured storage root looks like from here.
@@ -292,7 +376,9 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 			return nil, err
 		}
 
-		digest, err := shake256.DigestFiles(files)
+		// The dependency digests are part of a b5 digest. buf recomputes this
+		// on download and rejects content whose digest does not match buf.lock.
+		digest, err := shake256.DigestFiles(files, depDigests...)
 		if err != nil {
 			h.logger.Error("failed to digest uploaded files", "error", err, "procedure", "Upload",
 				"module", module[0].Name)
@@ -327,7 +413,7 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 		if h.protoLinter != nil && h.sdkConfig.LintEnabled {
 			_, checksSpan := tracer.Start(ctx, "upload.proto_checks")
 			var err error
-			checks, err = h.runProtoChecks(ctx, checksSpan, files, prevFiles, lintPresetToRule(module[0].LintPreset), module[0].BreakingEnabled)
+			checks, err = h.runProtoChecks(ctx, checksSpan, files, prevFiles, depFiles, lintPresetToRule(module[0].LintPreset), module[0].BreakingEnabled)
 			if err != nil {
 				checksSpan.End()
 				return nil, err
@@ -348,6 +434,9 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 			expectedHead: expectedHead,
 			prevFiles:    prevFiles,
 			checks:       checks,
+			// Where the push came from. buf sends it on any push inside a
+			// checkout, and it was dropped between the wire and the row.
+			sourceControlURL: content.SourceControlUrl,
 		})
 	}
 
@@ -367,7 +456,7 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 	for _, w := range workItems {
 		var logID uuid.UUID
 		if h.gitalyOpLog != nil {
-			logID, _ = h.gitalyOpLog.CreatePending(ctx, gitalyoplog.OpCommitFiles, w.module.Name, w.userId)
+			logID, _ = h.gitalyOpLog.CreatePending(ctx, gitalyoplog.OpCommitFiles, moduledb.FullName(w.module), w.userId)
 		}
 
 		_, gitalySpan := tracer.Start(ctx, "upload.gitaly_write")
@@ -375,7 +464,7 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 		wCopy := w
 
 		commitId, err := h.gitStorage.PutFiles(ctx, gitstorage.PutFilesRequest{
-			RepoPath: wCopy.module.Name,
+			RepoPath: moduledb.FullName(wCopy.module),
 			Branch:   wCopy.module.DefaultBranch,
 			Files:    wCopy.files,
 			// Paths present in the previous commit and absent from Files are
@@ -434,14 +523,30 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 		result, err := h.uow.Do(ctx, func(txCtx context.Context) (interface{}, error) {
 			if err := h.commitDB.Create(
 				txCtx,
-				id, commitId, wCopy.userId, wCopy.moduleId,
+				// owner_id is the module's owner, created_by_user_id is the
+				// person who pushed. Both used to be the pusher, so a push by
+				// an organisation member made buf resolve the module under the
+				// member's name, where it does not exist.
+				id, commitId, wCopy.module.GetOwnerId(), wCopy.moduleId,
 				registryv1.DigestType_DIGEST_TYPE_B5,
-				wCopy.digestStr, wCopy.userId, "",
+				wCopy.digestStr, wCopy.userId, wCopy.sourceControlURL,
 			); err != nil {
 				h.rollback(ctx, wCopy, commitId)
 				h.logger.Error("failed to record the commit", "error", err, "procedure", "Upload",
 					"module", wCopy.module.Name, "commit_hash", commitId)
 				return nil, connerr.FromDB(err)
+			}
+
+			// The dependency edges go in with the commit, in the same
+			// transaction, so a push that fails later leaves no edge claiming a
+			// dependency for a commit that does not exist.
+			if h.commitDepDB != nil && len(depCommitIDs) > 0 {
+				if err := h.commitDepDB.Add(txCtx, id.String(), depCommitIDs); err != nil {
+					h.rollback(ctx, wCopy, commitId)
+					h.logger.Error("failed to record the dependency edges", "error", err, "procedure", "Upload",
+						"module", wCopy.module.Name, "commit_hash", commitId)
+					return nil, connerr.FromDB(err)
+				}
 			}
 
 			// The CI record goes in with the commit rather than after it. It is
@@ -490,8 +595,19 @@ func (h *Handler) Upload(ctx context.Context, contents []*registryv1.UploadReque
 			return &registryv1.Commit{
 				Id:         id.String(),
 				CommitHash: commitId,
-				OwnerId:    wCopy.userId,
-				ModuleId:   wCopy.moduleId,
+				// The module's owner, matching the row written above. buf reads
+				// this as the owner of the module the commit is on and resolves
+				// the module's full name from it.
+				OwnerId:          wCopy.module.GetOwnerId(),
+				CreatedByUserId:  wCopy.userId,
+				SourceControlUrl: wCopy.sourceControlURL,
+				ModuleId:         wCopy.moduleId,
+				// buf marks Commit.create_time required, and the row's own
+				// create_time defaults to now, so this is the same instant to
+				// the second. Without it the upload response broke its own
+				// schema and every push that reached this point was rejected
+				// by the client.
+				CreateTime: timestamppb.Now(),
 				// digestBytes, not []byte(digestStr). digestStr is the hex
 				// rendering, so converting it gave 128 ASCII characters where a
 				// b5 digest is 64 raw bytes, and buf rejected the module with
@@ -570,7 +686,7 @@ func (h *Handler) partialUploadError(cause error, failedModule string, landed []
 // surfaced later as a confusing failure far from its cause. It is also recorded
 // in the operation log so the reconciliation pass can pick it up.
 func (h *Handler) rollback(ctx context.Context, w uploadWorkItem, commitID string) {
-	if err := h.gitStorage.RollbackCommit(ctx, w.module.Name, w.module.DefaultBranch, commitID, w.previousHead); err != nil {
+	if err := h.gitStorage.RollbackCommit(ctx, moduledb.FullName(w.module), w.module.DefaultBranch, commitID, w.previousHead); err != nil {
 		h.logger.Error("failed to roll back the git commit after a failed transaction",
 			"error", err, "procedure", "Upload", "module", w.module.Name, "commit_hash", commitID)
 	}
@@ -581,7 +697,7 @@ func (h *Handler) rollback(ctx context.Context, w uploadWorkItem, commitID strin
 // predecessor. A violation is returned as an error and rejects the push.
 //
 // The returned ciResult describes what ran, so a cleared push can record it.
-func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, files, prevFiles []*registryv1.File, lintPreset string, breakingEnabled bool) (ciResult, error) {
+func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, files, prevFiles, depFiles []*registryv1.File, lintPreset string, breakingEnabled bool) (ciResult, error) {
 	var result ciResult
 
 	tmpDir, err := os.MkdirTemp("", "hades-proto-*")
@@ -592,11 +708,29 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	// The dependencies go in first, so a file the push also carries wins.
+	//
+	// They have to be here or an import of another module cannot resolve and
+	// buf rejects the push with "imported file does not exist". They are not
+	// linted: ownPaths below limits the report to the files being pushed, so a
+	// dependency cannot fail someone else's push.
+	for _, f := range depFiles {
+		if err := writeProtoFile(tmpDir, f.Path, f.Content); err != nil {
+			checksSpan.RecordError(err)
+			checksSpan.SetStatus(codes.Error, "write dependency proto file")
+			return result, connerr.Internal("failed to write a dependency proto file")
+		}
+	}
+
+	ownPaths := make([]string, 0, len(files))
 	for _, f := range files {
 		if err := writeProtoFile(tmpDir, f.Path, f.Content); err != nil {
 			checksSpan.RecordError(err)
 			checksSpan.SetStatus(codes.Error, "write proto file")
 			return result, connerr.Internal("failed to write proto file")
+		}
+		if strings.HasSuffix(f.Path, ".proto") {
+			ownPaths = append(ownPaths, f.Path)
 		}
 	}
 
@@ -608,7 +742,7 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 		return result, connerr.Internal("failed to write buf.yaml")
 	}
 
-	if err := h.protoLinter.Lint(ctx, tmpDir); err != nil {
+	if err := h.protoLinter.Lint(ctx, tmpDir, ownPaths...); err != nil {
 		checksSpan.RecordError(err)
 		checksSpan.SetStatus(codes.Error, "lint")
 		return result, connerr.InvalidArgument(err.Error())

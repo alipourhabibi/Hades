@@ -5,6 +5,7 @@ package bufdownload
 
 import (
 	"context"
+	"fmt"
 
 	"buf.build/gen/go/bufbuild/registry/connectrpc/go/buf/registry/module/v1/modulev1connect"
 	modulev1 "buf.build/gen/go/bufbuild/registry/protocolbuffers/go/buf/registry/module/v1"
@@ -81,9 +82,25 @@ func (s *Server) Download(ctx context.Context, req *connect.Request[modulev1.Dow
 		return nil, err
 	}
 
+	// One content per requested value.
+	//
+	// Unlike GetCommits, buf does not read these by position: it keys them by
+	// commit id. But it does fail with "no content returned for commit ID" when
+	// one is missing, so a short response is still a protocol error, just a
+	// clearer one than a mismatched pairing. Failing here names the request
+	// element instead.
+	if len(contents) != len(req.Msg.GetValues()) {
+		return nil, connerr.NotFound(fmt.Sprintf(
+			"asked for %d resources, found %d", len(req.Msg.GetValues()), len(contents)))
+	}
+
 	contentsResp := make([]*modulev1.DownloadResponse_Content, 0, len(contents))
 	for _, d := range contents {
-		contentsResp = append(contentsResp, dto.ToContentPB(d))
+		c, err := dto.ToContentPB(d)
+		if err != nil {
+			return nil, err
+		}
+		contentsResp = append(contentsResp, c)
 	}
 
 	return &connect.Response[modulev1.DownloadResponse]{

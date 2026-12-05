@@ -50,6 +50,19 @@ func IsReservedName(name string) bool {
 // what keeps ".git", "..", "-dash" and "name." out.
 var nameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$`)
 
+// ownerNameRe is what buf.registry.owner.v1 accepts for a User.name or an
+// Organization.name, copied from the field rule on those messages.
+//
+// It is stricter than nameRe in two ways: the first character must be a letter,
+// and dots and underscores are not allowed anywhere. A name that breaks it
+// produces an Owner message that fails buf's own validator, so the account can
+// be registered and then cannot own a module a buf client can depend on.
+//
+// Module names deliberately keep the looser nameRe. buf bounds a module name by
+// length only, 2 to 100 characters, and puts no pattern on it, so "fx_base" is
+// a legitimate module and an illegitimate owner.
+var ownerNameRe = regexp.MustCompile(`^[a-z]([a-z0-9-]*[a-z0-9])?$`)
+
 // MaxNameLength bounds a namespace or module name. It matches the username
 // bound declared in auth.proto.
 const MaxNameLength = 32
@@ -84,6 +97,24 @@ func ValidateName(name string) error {
 		return errors.New("name must be lowercase letters, digits, dashes, underscores or dots, and must start and end with a letter or digit")
 	case IsReservedName(name):
 		return errors.New("name is reserved")
+	}
+	return nil
+}
+
+// ValidateOwnerName checks a name that will become an owner: a username or an
+// organisation name.
+//
+// Everything ValidateName rejects is rejected here too, plus the two shapes buf
+// does not accept in an owner name. Owners cross the buf wire as
+// buf.registry.owner.v1.User or Organization, and both constrain the name;
+// modules do not, which is why this is separate rather than folded into
+// ValidateName.
+func ValidateOwnerName(name string) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	if !ownerNameRe.MatchString(name) {
+		return errors.New("name must start with a letter and contain only lowercase letters, digits and dashes")
 	}
 	return nil
 }

@@ -52,11 +52,22 @@ message Module {
   google.protobuf.Timestamp create_time = 2;
   // When the module metadata was last updated.
   google.protobuf.Timestamp update_time = 3;
-  // Fully qualified module name in the form "{owner}/{module}", lowercase.
-  // Unique across the registry.
+  // Module name alone, lowercase. Unique within an owner, not across the
+  // registry: two owners may each have a module called "foo".
+  //
+  // This used to be the joined "{owner}/{module}". buf wants the module alone
+  // and carries the owner separately, and sending the joined form made a client
+  // build the full name as "host/owner/owner/module". The owner is in
+  // owner_name below; nothing needs to split a string to get either part.
   string name = 4;
   // UUID of the user or organization that owns this module.
   string owner_id = 5;
+  // Username of the owner. Set on every module a read returns.
+  //
+  // Present so a caller has both halves without a second lookup. The pair is
+  // what forms a module's path, "{owner_name}/{name}", in URLs, in the git
+  // repository layout and in the authorization domain.
+  string owner_name = 14;
   // Whether the module is publicly readable or restricted to members.
   ModuleVisibility visibility = 6;
   // Optional human-readable description.

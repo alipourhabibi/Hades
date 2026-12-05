@@ -3,6 +3,8 @@ package db_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
 	commitpkg "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
 )
 
@@ -93,7 +96,7 @@ func TestSessionIDsRoundTripThroughTheAPI(t *testing.T) {
 		_, err := uuid.Parse(alice.Id)
 		require.NoError(t, err, "a user id handed to a caller must parse as a UUID")
 
-		module := mustModule(t, store, "alice/mymod", alice.Id, moduleVisibilityPublic)
+		module := mustModule(t, store, "mymod", alice.Id, moduleVisibilityPublic)
 		_, err = uuid.Parse(module.Id)
 		require.NoError(t, err, "a module id handed to a caller must parse as a UUID")
 
@@ -288,7 +291,7 @@ func TestSDKJobClaimHandsEachJobOutOnce(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		module := mustModule(t, store, "alice/mymod", alice.Id, moduleVisibilityPublic)
+		module := mustModule(t, store, "mymod", alice.Id, moduleVisibilityPublic)
 
 		commitID := uuid.New()
 		require.NoError(t, store.Commit().Create(ctx, commitID, "aaaa000000000000000000000000000000000001",
@@ -493,6 +496,38 @@ func TestOPABindingsPerSubject(t *testing.T) {
 	})
 }
 
+// TestListVisibleModulesHonoursBindings is the D3 gate in the buf-cross-module-deps
+// design. The listing filter builds the binding domain from users.username and
+// the bare module name, so both binding shapes must still match on both backends.
+func TestListVisibleModulesHonoursBindings(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		private := registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		bob := mustUser(t, store, "bob", "bob@example.com")
+		mustUser(t, store, "carol", "carol@example.com")
+		mustUser(t, store, "dave", "dave@example.com")
+		mustModule(t, store, "public", alice.Id, moduleVisibilityPublic)
+		mustModule(t, store, "private", alice.Id, private)
+		mustModule(t, store, "other", alice.Id, private)
+		mustModule(t, store, "private", bob.Id, private)
+
+		bindings := store.OPABinding()
+		require.NoError(t, bindings.Create(ctx, "carol", "reader", "alice/*"))
+		require.NoError(t, bindings.Create(ctx, "dave", "reader", "alice/private"))
+
+		carol, err := store.Module().ListVisibleModules(ctx, "", "carol", "", 50, 0)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"alice/public", "alice/private", "alice/other"}, moduleNames(carol),
+			"an owner/* binding shows every module of that owner and nothing else")
+
+		dave, err := store.Module().ListVisibleModules(ctx, "", "dave", "", 50, 0)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"alice/public", "alice/private"}, moduleNames(dave),
+			"an owner/module binding shows that one module, not its siblings or a same-named module of another owner")
+	})
+}
+
 // TestNotificationsAreScopedToTheirUser covers a table written on every push.
 func TestNotificationsAreScopedToTheirUser(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
@@ -533,8 +568,8 @@ func TestCommitDigestIsUniquePerModule(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		one := mustModule(t, store, "alice/one", alice.Id, moduleVisibilityPublic)
-		two := mustModule(t, store, "alice/two", alice.Id, moduleVisibilityPublic)
+		one := mustModule(t, store, "one", alice.Id, moduleVisibilityPublic)
+		two := mustModule(t, store, "two", alice.Id, moduleVisibilityPublic)
 
 		require.NoError(t, store.Commit().Create(ctx, uuid.New(), "aaaa000000000000000000000000000000000001",
 			alice.Id, one.Id, digestTypeB5, "shared-digest", alice.Id, ""))
@@ -574,7 +609,7 @@ func TestHashPrefixWildcardIsNotAWildcard(t *testing.T) {
 	eachBackend(t, func(t *testing.T, store db.Store) {
 		ctx := context.Background()
 		alice := mustUser(t, store, "alice", "alice@example.com")
-		module := mustModule(t, store, "alice/mymod", alice.Id, moduleVisibilityPublic)
+		module := mustModule(t, store, "mymod", alice.Id, moduleVisibilityPublic)
 		require.NoError(t, store.Commit().Create(ctx, uuid.New(), "aaaa000000000000000000000000000000000001",
 			alice.Id, module.Id, digestTypeB5, "digest-w", alice.Id, ""))
 
@@ -617,4 +652,109 @@ func commitNotFound() error { return commitpkg.ErrNotFound }
 
 func goGenerator() []config.GeneratorConfig {
 	return []config.GeneratorConfig{{Language: "go", Plugin: "protoc-gen-go", Options: "paths=source_relative"}}
+}
+
+// --- commit_deps -----------------------------------------------------------
+
+// The dependency walk has to give the same answer on both backends.
+//
+// The two implementations are different queries against different SQL dialects,
+// and SQLite additionally stores ids without hyphens, so the shapes can agree
+// while the ids do not. Both halves are asserted.
+func TestCommitDepClosureWalksTransitively(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		module := mustModule(t, store, "mymod", alice.Id, moduleVisibilityPublic)
+
+		// a -> b -> c
+		a, b, c := uuid.New(), uuid.New(), uuid.New()
+		for i, id := range []uuid.UUID{a, b, c} {
+			require.NoError(t, store.Commit().Create(ctx, id,
+				fmt.Sprintf("dddd00000000000000000000000000000000000%d", i+1),
+				alice.Id, module.Id, digestTypeB5, fmt.Sprintf("digest-dep-%d", i), alice.Id, ""))
+		}
+		require.NoError(t, store.CommitDep().Add(ctx, a.String(), []string{b.String()}))
+		require.NoError(t, store.CommitDep().Add(ctx, b.String(), []string{c.String()}))
+
+		reachable, edges, err := store.CommitDep().Closure(ctx, []string{a.String()})
+		require.NoError(t, err)
+
+		// c is never named by a. Reaching it is the whole point.
+		assert.ElementsMatch(t, []string{b.String(), c.String()}, reachable,
+			"the walk must reach the transitive dependency")
+		// Compared as a set. The edges come back sorted by id and the ids are
+		// random, so the order is not the order they were written in.
+		assert.ElementsMatch(t, []commitdep.Edge{
+			{CommitID: a.String(), DepCommitID: b.String()},
+			{CommitID: b.String(), DepCommitID: c.String()},
+		}, edges)
+	})
+}
+
+// Ids come back hyphenated whichever backend answered. SQLite stores them
+// without hyphens, and letting that escape would mean the same call returned
+// different text depending on configuration.
+func TestCommitDepClosureReturnsCanonicalIDs(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		module := mustModule(t, store, "mymod", alice.Id, moduleVisibilityPublic)
+
+		root, dep := uuid.New(), uuid.New()
+		for i, id := range []uuid.UUID{root, dep} {
+			require.NoError(t, store.Commit().Create(ctx, id,
+				fmt.Sprintf("eeee00000000000000000000000000000000000%d", i+1),
+				alice.Id, module.Id, digestTypeB5, fmt.Sprintf("digest-canon-%d", i), alice.Id, ""))
+		}
+		// Written in the trimmed spelling, to prove normalisation happens on the
+		// way in as well as on the way out.
+		require.NoError(t, store.CommitDep().Add(ctx,
+			strings.ReplaceAll(root.String(), "-", ""),
+			[]string{strings.ReplaceAll(dep.String(), "-", "")}))
+
+		reachable, edges, err := store.CommitDep().Closure(ctx, []string{root.String()})
+		require.NoError(t, err)
+		require.Len(t, reachable, 1)
+		assert.Equal(t, dep.String(), reachable[0], "ids leave storage hyphenated")
+		require.Len(t, edges, 1)
+		assert.Equal(t, root.String(), edges[0].CommitID)
+	})
+}
+
+// Re-pushing the same content sends the same dependency set. That is not an
+// error, on either backend.
+func TestCommitDepAddIsIdempotent(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		module := mustModule(t, store, "mymod", alice.Id, moduleVisibilityPublic)
+
+		root, dep := uuid.New(), uuid.New()
+		for i, id := range []uuid.UUID{root, dep} {
+			require.NoError(t, store.Commit().Create(ctx, id,
+				fmt.Sprintf("ffff00000000000000000000000000000000000%d", i+1),
+				alice.Id, module.Id, digestTypeB5, fmt.Sprintf("digest-idem-%d", i), alice.Id, ""))
+		}
+		require.NoError(t, store.CommitDep().Add(ctx, root.String(), []string{dep.String()}))
+		require.NoError(t, store.CommitDep().Add(ctx, root.String(), []string{dep.String()}),
+			"the same edge written twice is not an error")
+
+		_, edges, err := store.CommitDep().Closure(ctx, []string{root.String()})
+		require.NoError(t, err)
+		assert.Len(t, edges, 1, "the edge is stored once")
+	})
+}
+
+// An empty set is a no-op, not a malformed statement. Most pushes have no
+// dependencies at all, so this is the common path.
+func TestCommitDepAddAndClosureAcceptNothing(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		require.NoError(t, store.CommitDep().Add(ctx, uuid.New().String(), nil))
+		reachable, edges, err := store.CommitDep().Closure(ctx, nil)
+		require.NoError(t, err)
+		assert.Empty(t, reachable)
+		assert.Empty(t, edges)
+	})
 }

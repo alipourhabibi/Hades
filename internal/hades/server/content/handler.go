@@ -8,6 +8,7 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/cirun"
 	commitdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
 	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	notificationdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/notification"
@@ -26,6 +27,7 @@ type Handler struct {
 	gitStorage      gitstorage.Storage
 	sdkJobDB        sdkjob.Storage
 	ciRunDB         cirun.Storage
+	commitDepDB     commitdep.Storage
 	notificationDB  notificationdb.Storage
 	orgDB           orgdb.Storage
 	sdkConfig       config.SDKConfig
@@ -45,6 +47,7 @@ func NewHandler(deps *server.Dependencies) *Handler {
 		gitStorage:      deps.GitStorage,
 		sdkJobDB:        deps.SDKJobDB,
 		ciRunDB:         deps.CIRunDB,
+		commitDepDB:     deps.CommitDepDB,
 		notificationDB:  deps.NotificationDB,
 		orgDB:           deps.OrgDB,
 		sdkConfig:       deps.SDKConfig,

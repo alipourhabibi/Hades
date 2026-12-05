@@ -23,6 +23,8 @@ interface Module {
   defaultBranch: string;
   createTime?: string;
   updateTime?: string;
+  /** Owner username. `name` is the module alone; these are the two halves of a module path. */
+  ownerName: string;
 }
 
 function isPublic(v: string | number): boolean {
@@ -40,9 +42,8 @@ function ModuleList({ modules, onModuleClick }: { modules: Module[]; onModuleCli
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 1, border: '1px solid var(--c-border)', borderRadius: 8, overflow: 'hidden' }}>
       {modules.map((mod, i) => {
-        const parts = mod.name.split('/');
-        const owner = parts[0];
-        const modName = parts.slice(1).join('/');
+        const owner = mod.ownerName;
+        const modName = mod.name;
         const pub = isPublic(mod.visibility);
         return (
           <div
@@ -145,16 +146,18 @@ function HomeContent() {
   }, [tab, fetchMyModules, fetchBrowseModules, currentUser]);
 
   const handleModuleClick = (mod: Module) => {
-    const parts = mod.name.split('/');
-    const owner = parts[0];
-    const modName = parts.slice(1).join('/');
-    addRecentModule({ owner, name: modName, fullName: mod.name, visibility: isPublic(mod.visibility) ? 'public' : 'private' });
+    const owner = mod.ownerName;
+    const modName = mod.name;
+    addRecentModule({ owner, name: modName, fullName: `${owner}/${modName}`, visibility: isPublic(mod.visibility) ? 'public' : 'private' });
     router.push(`/${owner}/${modName}`);
   };
 
+  // Searches "owner/module", which is what the user sees and types. name is
+  // the module alone now, so matching on it would stop finding a module by its
+  // owner.
   const browsFiltered = browseModules.filter(mod =>
     !browseSearch ||
-    mod.name.toLowerCase().includes(browseSearch.toLowerCase()) ||
+    `${mod.ownerName}/${mod.name}`.toLowerCase().includes(browseSearch.toLowerCase()) ||
     (mod.description || '').toLowerCase().includes(browseSearch.toLowerCase())
   );
 

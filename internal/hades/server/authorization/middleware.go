@@ -91,6 +91,12 @@ var optionalAuthProcedures = map[string]bool{
 	"/buf.registry.module.v1.CommitService/GetCommits": true,
 	"/buf.registry.module.v1.GraphService/GetGraph":    true,
 	"/buf.registry.module.v1.DownloadService/Download": true,
+	// Turns an owner id back into a name. buf needs it to build a module's full
+	// name, so anonymous resolution of a public dependency needs it too. It
+	// discloses a username, a description and a URL, all of which every module
+	// page already shows. buf.registry.owner.v1 carries no email field, so there
+	// is nothing here for redactEmails to cover.
+	"/buf.registry.owner.v1.OwnerService/GetOwners": true,
 }
 
 // totpPendingAllowed may be called when totp_verified = false.
