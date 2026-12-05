@@ -67,6 +67,9 @@ func (s *SchemaRegistryServer) Run(ctx context.Context, cancel context.CancelFun
 		go newSDKWorker(s, s.serverSet.SDKBackend).Run(ctx)
 	}
 
+	// Finishes module creates that a crash left half done.
+	go s.serverSet.ModuleServer.RunReconciler(ctx)
+
 	mux, err := s.newServerMux()
 	if err != nil {
 		s.logger.Error("failed to create server mux", "error", err)

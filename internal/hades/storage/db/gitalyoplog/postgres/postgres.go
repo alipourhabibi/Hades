@@ -37,6 +37,32 @@ func (s *GitalyOpLogStorage) CreatePending(ctx context.Context, opType, moduleNa
 	return id, nil
 }
 
+func (s *GitalyOpLogStorage) ListStalePending(ctx context.Context, opType string, olderThan time.Duration) ([]gitalyoplog.Entry, error) {
+	const q = `
+		SELECT l.id, l.module_name, l.create_time FROM gitaly_operation_log l
+		WHERE l.operation_type = $1 AND l.status = $2
+		  AND l.create_time < NOW() - make_interval(secs => $3)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM gitaly_operation_log n
+		      WHERE n.module_name = l.module_name AND n.operation_type = l.operation_type
+		        AND n.status = $2 AND n.create_time >= NOW() - make_interval(secs => $3))
+		ORDER BY l.create_time`
+	rows, err := s.pool.Query(ctx, q, opType, gitalyoplog.StatusPending, olderThan.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []gitalyoplog.Entry
+	for rows.Next() {
+		var e gitalyoplog.Entry
+		if err := rows.Scan(&e.ID, &e.ModuleName, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 func (s *GitalyOpLogStorage) UpdateStatus(ctx context.Context, id uuid.UUID, status, commitHash, errorReason string) error {
 	const q = `
 		UPDATE gitaly_operation_log

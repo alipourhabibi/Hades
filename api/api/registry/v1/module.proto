@@ -116,10 +116,9 @@ message CreateModuleByNameRequest {
   string default_branch = 4;
   // Lint rule set to enforce on upload. Defaults to DEFAULT when unspecified.
   LintPreset lint_preset = 5;
-  // Whether backward-compatibility checks are enforced on upload. Defaults to
-  // false, since an unset proto3 bool is indistinguishable from an explicit
-  // false; send true to enable them.
-  bool breaking_enabled = 6;
+  // Whether backward-compatibility checks are enforced on upload. Omit it to
+  // turn them on. Send false to turn them off.
+  optional bool breaking_enabled = 6;
 }
 
 // CreateModuleByNameResponse carries the newly created module record.

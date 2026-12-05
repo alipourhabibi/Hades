@@ -118,6 +118,17 @@ func TestListBlobs(t *testing.T) {
 	}
 }
 
+// An unknown commit is not found. Gitaly gives the same answer, see
+// TestListBlobsError in the gitaly package.
+func TestListBlobs_UnknownCommit(t *testing.T) {
+	s, _ := newTestStorage(t)
+	ctx := context.Background()
+	require.NoError(t, s.CreateRepository(ctx, "owner/repo", "main"))
+
+	_, err := s.ListBlobs(ctx, "owner/repo", "0123456789abcdef0123456789abcdef01234567")
+	assert.ErrorIs(t, err, git.ErrNotFound)
+}
+
 func TestListCommits(t *testing.T) {
 	s, _ := newTestStorage(t)
 	ctx := context.Background()

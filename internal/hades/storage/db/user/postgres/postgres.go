@@ -130,13 +130,15 @@ WHERE email = $1 AND email <> '' AND type = 2`
 	return usr, nil
 }
 
-// IncrementFailedLogins atomically increments the failed_login_count counter.
-func (u *UserStorage) IncrementFailedLogins(ctx context.Context, userID string) error {
-	_, err := u.q(ctx).Exec(ctx,
-		`UPDATE users SET failed_login_count = failed_login_count + 1, update_time = NOW() WHERE id = $1`,
+// IncrementFailedLogins atomically increments the failed_login_count counter
+// and returns the new value.
+func (u *UserStorage) IncrementFailedLogins(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := u.q(ctx).QueryRow(ctx,
+		`UPDATE users SET failed_login_count = failed_login_count + 1, update_time = NOW() WHERE id = $1 RETURNING failed_login_count`,
 		userID,
-	)
-	return err
+	).Scan(&n)
+	return n, err
 }
 
 // ResetFailedLogins clears the failed-login counter and any active lockout.

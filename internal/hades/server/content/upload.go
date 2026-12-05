@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/cirun"
 	commitdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
 	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	notificationdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/notification"
@@ -64,9 +68,10 @@ type ciResult struct {
 	// case no record is written: a row claiming "passed" for checks that never
 	// executed would be worse than no row.
 	ran bool
-	// breakingRan is false when the module has breaking checks disabled or the
-	// push has no predecessor to compare against. breaking_passed is still
-	// recorded as true in that case, since nothing was found to break.
+	// breakingRan is false when the check did not run: the server config or
+	// the module turns it off, no checker is wired, or the previous commit has
+	// no .proto file. breaking_passed is recorded as breakingRan, so false there
+	// means "did not run".
 	breakingRan bool
 }
 
@@ -168,6 +173,10 @@ func (h *Handler) loadDeps(ctx context.Context, depCommitIDs []string) ([]*regis
 // how buf sends it. That field was declared on this message and read by
 // nothing, so no dependency edge was ever written.
 func (h *Handler) Upload(ctx context.Context, req *registryv1.UploadRequest) ([]*registryv1.Commit, error) {
+	// The crash cleanup treats a pending push older than this as dead.
+	ctx, cancel := context.WithTimeout(ctx, gitalyoplog.PushDeadline)
+	defer cancel()
+
 	contents := req.GetContents()
 	depCommitIDs := req.GetDepCommitIds()
 	start := time.Now()
@@ -407,13 +416,20 @@ func (h *Handler) Upload(ctx context.Context, req *registryv1.UploadRequest) ([]
 		}
 
 		// Lint runs on every push including the first. Only the breaking check
-		// needs a predecessor, and runProtoChecks already guards that on
-		// len(prevFiles) > 0.
+		// needs a predecessor, and runProtoChecks skips it when the
+		// predecessor has no .proto file.
 		var checks ciResult
 		if h.protoLinter != nil && h.sdkConfig.LintEnabled {
 			_, checksSpan := tracer.Start(ctx, "upload.proto_checks")
 			var err error
-			checks, err = h.runProtoChecks(ctx, checksSpan, files, prevFiles, depFiles, lintPresetToRule(module[0].LintPreset), module[0].BreakingEnabled)
+			var prevCommitID string
+			if !emptyCommit {
+				prevCommitID = moduleCommit[0].Id
+			}
+			prevDeps := func() []*registryv1.File {
+				return h.prevDepFiles(ctx, prevCommitID, depCommitIDs, depFiles)
+			}
+			checks, err = h.runProtoChecks(ctx, checksSpan, files, prevFiles, depFiles, prevDeps, lintPresetToRule(module[0].LintPreset), module[0].BreakingEnabled)
 			if err != nil {
 				checksSpan.End()
 				return nil, err
@@ -697,7 +713,10 @@ func (h *Handler) rollback(ctx context.Context, w uploadWorkItem, commitID strin
 // predecessor. A violation is returned as an error and rejects the push.
 //
 // The returned ciResult describes what ran, so a cleared push can record it.
-func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, files, prevFiles, depFiles []*registryv1.File, lintPreset string, breakingEnabled bool) (ciResult, error) {
+// prevDeps gives the dependency files for the previous side of the breaking
+// check. It is called only when that check runs, so a push that skips it does
+// not read them.
+func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, files, prevFiles, depFiles []*registryv1.File, prevDeps func() []*registryv1.File, lintPreset string, breakingEnabled bool) (ciResult, error) {
 	var result ciResult
 
 	tmpDir, err := os.MkdirTemp("", "hades-proto-*")
@@ -715,6 +734,12 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 	// linted: ownPaths below limits the report to the files being pushed, so a
 	// dependency cannot fail someone else's push.
 	for _, f := range depFiles {
+		// Only .proto files. A dep also holds its buf.yaml and README, and a
+		// buf.yaml with another module layout would change how buf reads the
+		// directory.
+		if !strings.HasSuffix(f.Path, ".proto") {
+			continue
+		}
 		if err := writeProtoFile(tmpDir, f.Path, f.Content); err != nil {
 			checksSpan.RecordError(err)
 			checksSpan.SetStatus(codes.Error, "write dependency proto file")
@@ -734,9 +759,9 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 		}
 	}
 
-	// Write buf.yaml once, used by both lint and breaking.
-	// If buf.yaml already came from git (via writeProtoFile above), this is a no-op.
-	if err := ensureBufYAML(tmpDir, lintPreset, breakingEnabled); err != nil {
+	// Written after the files, so a buf.yaml that came with a dependency is
+	// replaced. The breaking block writes it again with its ignore list.
+	if err := ensureBufYAML(tmpDir, lintPreset, breakingEnabled, nil); err != nil {
 		checksSpan.RecordError(err)
 		checksSpan.SetStatus(codes.Error, "write buf.yaml")
 		return result, connerr.Internal("failed to write buf.yaml")
@@ -749,7 +774,13 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 	}
 	result.ran = true
 
-	if h.breakingChecker != nil && h.sdkConfig.BreakingEnabled && breakingEnabled && len(prevFiles) > 0 {
+	// The predecessor needs a .proto file. A new module's seed commit holds only
+	// README.md, and buf fails on a module with no .proto files, so the first
+	// push to every module was rejected once the check was on by default.
+	hasPrevProto := slices.ContainsFunc(prevFiles, func(f *registryv1.File) bool {
+		return strings.HasSuffix(f.Path, ".proto")
+	})
+	if h.breakingChecker != nil && h.sdkConfig.BreakingEnabled && breakingEnabled && hasPrevProto {
 		prevTmpDir, err := os.MkdirTemp("", "hades-prev-*")
 		if err != nil {
 			checksSpan.RecordError(err)
@@ -758,6 +789,30 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 		}
 		defer func() { _ = os.RemoveAll(prevTmpDir) }()
 
+		// buf compiles the previous side too, so its imports need the
+		// dependency files it was built with.
+		prevDepFiles := prevDeps()
+
+		// buf compares every file in both directories, deps included. A
+		// dropped dep would read as a deleted file, and a dep's own change as
+		// this module's change. So the dep paths are ignored.
+		ignore := depOnlyPaths(depFiles, prevDepFiles, files, prevFiles)
+		if err := ensureBufYAML(tmpDir, lintPreset, true, ignore); err != nil {
+			checksSpan.RecordError(err)
+			checksSpan.SetStatus(codes.Error, "write buf.yaml")
+			return result, connerr.Internal("failed to write buf.yaml")
+		}
+
+		for _, f := range prevDepFiles {
+			if !strings.HasSuffix(f.Path, ".proto") {
+				continue
+			}
+			if err := writeProtoFile(prevTmpDir, f.Path, f.Content); err != nil {
+				checksSpan.RecordError(err)
+				checksSpan.SetStatus(codes.Error, "write prev dependency proto file")
+				return result, connerr.Internal("failed to write a dependency proto file")
+			}
+		}
 		for _, f := range prevFiles {
 			if err := writeProtoFile(prevTmpDir, f.Path, f.Content); err != nil {
 				checksSpan.RecordError(err)
@@ -773,6 +828,88 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 		result.breakingRan = true
 	}
 	return result, nil
+}
+
+// prevDepFiles returns the dependency files the previous commit was pushed
+// with.
+//
+// The previous side of the breaking check compiles against them. This push's
+// deps are not enough: if the push dropped a dep or moved to a version that
+// moved a file, the old imports do not resolve. buf reports that with the same
+// exit code as a breaking change, so the push would be refused for the wrong
+// reason.
+//
+// When the previous commit used the same deps, which is the usual case, the
+// files already loaded for this push are reused. If the previous deps cannot be
+// read, for example because a dep module was deleted, it falls back to this
+// push's deps and logs it, so the push is not blocked forever.
+func (h *Handler) prevDepFiles(ctx context.Context, prevCommitID string, depCommitIDs []string, depFiles []*registryv1.File) []*registryv1.File {
+	if h.commitDepDB == nil || prevCommitID == "" {
+		return depFiles
+	}
+	_, edges, err := h.commitDepDB.Closure(ctx, []string{prevCommitID})
+	if err != nil {
+		h.logger.Warn("failed to read the previous commit's dependencies, using this push's", "error", err,
+			"procedure", "Upload", "commit_id", prevCommitID)
+		return depFiles
+	}
+	// Only the direct edges. buf sends the whole resolved set on a push, and
+	// that is what was stored for the commit. The rest of the closure follows
+	// each dep's own edges, which can name another version of the same module.
+	prevIDs := directDeps(edges, prevCommitID)
+	if sameCommitIDs(prevIDs, depCommitIDs) {
+		return depFiles
+	}
+	files, _, err := h.loadDeps(ctx, prevIDs)
+	if err != nil {
+		h.logger.Warn("failed to load the previous commit's dependencies, using this push's", "error", err,
+			"procedure", "Upload", "commit_id", prevCommitID)
+		return depFiles
+	}
+	return files
+}
+
+// directDeps returns the dep ids of the edges that start at commitID.
+func directDeps(edges []commitdep.Edge, commitID string) []string {
+	root := canonicalID(commitID)
+	var out []string
+	for _, e := range edges {
+		if canonicalID(e.CommitID) == root {
+			out = append(out, e.DepCommitID)
+		}
+	}
+	return out
+}
+
+// canonicalID returns the hyphenated form of a UUID, or id as it is when it
+// does not parse. buf sends ids without dashes and storage returns them with.
+func canonicalID(id string) string {
+	if u, err := uuid.Parse(id); err == nil {
+		return u.String()
+	}
+	return id
+}
+
+// sameCommitIDs reports whether a and b hold the same set of commit ids, in
+// any spelling.
+func sameCommitIDs(a, b []string) bool {
+	norm := func(ids []string) map[string]struct{} {
+		m := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			m[canonicalID(id)] = struct{}{}
+		}
+		return m
+	}
+	am, bm := norm(a), norm(b)
+	if len(am) != len(bm) {
+		return false
+	}
+	for id := range am {
+		if _, ok := bm[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // notifyCommitPushed raises a notification on everyone with a stake in the
@@ -867,12 +1004,72 @@ func lintPresetToRule(p registryv1.LintPreset) string {
 
 // ensureBufYAML writes buf.yaml from DB settings into dir for lint/breaking checks.
 // Always overwrites so proto checks use current registry settings, not a user-supplied file.
-func ensureBufYAML(dir, lintPreset string, breakingEnabled bool) error {
-	content := fmt.Sprintf("version: v2\nlint:\n  use:\n    - %s\n", lintPreset)
+// ignore lists paths the breaking check skips.
+func ensureBufYAML(dir, lintPreset string, breakingEnabled bool, ignore []string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "version: v2\nlint:\n  use:\n    - %s\n", lintPreset)
 	if breakingEnabled {
-		content += "breaking:\n  use:\n    - FILE\n"
+		b.WriteString("breaking:\n  use:\n    - FILE\n")
+		if len(ignore) > 0 {
+			b.WriteString("  ignore:\n")
+			for _, p := range ignore {
+				// Go-quoted. YAML double-quoted strings accept the same escapes.
+				fmt.Fprintf(&b, "    - %s\n", strconv.Quote(p))
+			}
+		}
 	}
-	return os.WriteFile(filepath.Join(dir, "buf.yaml"), []byte(content), 0o600)
+	return os.WriteFile(filepath.Join(dir, "buf.yaml"), []byte(b.String()), 0o600)
+}
+
+// depOnlyPaths returns what the breaking check should ignore: every .proto
+// path that comes from a dependency on either side and is not one of the
+// module's own files, sorted.
+//
+// Each path is given as its shortest directory that holds no own file, so a
+// large dep is a few entries and not one per file. buf gets slow with a long
+// ignore list. A dep file sitting in a directory with own files is listed on
+// its own, so a dep can never hide a change to the module's own file.
+func depOnlyPaths(depFiles, prevDepFiles, files, prevFiles []*registryv1.File) []string {
+	own := make(map[string]struct{}, len(files)+len(prevFiles))
+	ownDirs := make(map[string]struct{})
+	for _, set := range [][]*registryv1.File{files, prevFiles} {
+		for _, f := range set {
+			own[f.Path] = struct{}{}
+			for d := path.Dir(f.Path); d != "." && d != "/"; d = path.Dir(d) {
+				ownDirs[d] = struct{}{}
+			}
+		}
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, set := range [][]*registryv1.File{depFiles, prevDepFiles} {
+		for _, f := range set {
+			if !strings.HasSuffix(f.Path, ".proto") {
+				continue
+			}
+			if _, ok := own[f.Path]; ok {
+				continue
+			}
+			entry := f.Path
+			// Walk down from the top. The first directory with no own file
+			// in it covers this file.
+			parts := strings.Split(f.Path, "/")
+			for i := 1; i < len(parts); i++ {
+				d := strings.Join(parts[:i], "/")
+				if _, ok := ownDirs[d]; !ok {
+					entry = d
+					break
+				}
+			}
+			if _, ok := seen[entry]; ok {
+				continue
+			}
+			seen[entry] = struct{}{}
+			out = append(out, entry)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // writeProtoFile writes one upload file into dir.

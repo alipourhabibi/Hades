@@ -281,7 +281,9 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 	if lintPreset == registrypbv1.LintPreset_LINT_PRESET_UNSPECIFIED {
 		lintPreset = registrypbv1.LintPreset_LINT_PRESET_DEFAULT
 	}
-	breakingEnabled := in.Msg.BreakingEnabled
+	// Unset means on, like lint_preset above. The field was a plain bool, so
+	// every client that did not send it made a module with the check off.
+	breakingEnabled := in.Msg.BreakingEnabled == nil || *in.Msg.BreakingEnabled
 
 	// The label a commit gets when the client names none. Hades has no label
 	// service yet, so it follows the branch, which is defaulted above.
@@ -330,6 +332,11 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 	// The column holds the hex text without the algorithm prefix, the same as a
 	// pushed commit.
 	initialDigestHex, _ := strings.CutPrefix(initialDigest.String(), "shake256:")
+	// Every step below must end before createDeadline. The cleanup in
+	// reconcile.go treats an older pending create as dead.
+	ctx, cancel := context.WithTimeout(ctx, gitalyoplog.CreateDeadline)
+	defer cancel()
+
 	// Write a 'pending' log entry (auto-committed, outside the UoW) so that the
 	// background cleanup job can compensate if the server crashes mid-operation.
 	var logID uuid.UUID

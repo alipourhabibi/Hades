@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -74,6 +75,31 @@ func (s *SQLiteAPITokenStorage) Create(ctx context.Context, userID, name, prefix
 		 VALUES (?, ?, ?, ?, ?, ?) RETURNING `+sqliteAPITokenCols,
 		userID, name, prefix, tokenHash, scopeStr, expiresAt,
 	))
+}
+
+// CreateWithinLimit is one INSERT ... SELECT. SQLite takes the write lock when
+// a write statement starts, so the count and the insert cannot interleave with
+// another writer.
+func (s *SQLiteAPITokenStorage) CreateWithinLimit(ctx context.Context, limit int, userID, name, prefix, tokenHash string, scopes []string, expiresAt *time.Time) (*apitoken.Row, error) {
+	// SQLite stores identifiers without hyphens; see sqlutil.ID.
+	userID = sqlutil.ID(userID)
+	scopeStr, err := encodeScopes(scopes)
+	if err != nil {
+		return nil, err
+	}
+	row, err := scanSQLiteAPITokenRow(s.q(ctx).QueryRowContext(ctx,
+		`INSERT INTO api_tokens (user_id, name, prefix, token_hash, scopes, expires_at)
+		 SELECT ?, ?, ?, ?, ?, ?
+		 WHERE (SELECT COUNT(*) FROM api_tokens
+		        WHERE user_id = ? AND revoked_at IS NULL
+		          AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))) < ?
+		 RETURNING `+sqliteAPITokenCols,
+		userID, name, prefix, tokenHash, scopeStr, expiresAt, userID, limit,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, apitoken.ErrLimitReached
+	}
+	return row, err
 }
 
 func scanSQLiteAPITokenRow(row *sql.Row) (*apitoken.Row, error) {

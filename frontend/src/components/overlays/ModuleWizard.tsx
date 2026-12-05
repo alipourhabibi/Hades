@@ -132,7 +132,7 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
         MINIMAL:  'LINT_PRESET_MINIMAL',
         COMMENTS: 'LINT_PRESET_COMMENTS',
       };
-      const res = await rpcFetch<{ module?: { name?: string } }>(
+      const res = await rpcFetch<{ module?: { name?: string; ownerName?: string } }>(
         '/hades.api.registry.v1.ModuleService/CreateModuleByName',
         {
           name,
@@ -142,10 +142,10 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
           breaking_enabled: breaking,
         }
       );
-      const fullName = res.module?.name || `${owner}/${name}`;
-      const parts = fullName.split('/');
-      setCreatedOwner(parts[0] || owner);
-      setCreatedName(parts.slice(1).join('/') || name);
+      // name is the module alone and the owner is its own field. Splitting
+      // name on "/" made the owner equal the module name.
+      setCreatedOwner(res.module?.ownerName || owner);
+      setCreatedName(res.module?.name || name);
       setStep(4);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -350,7 +350,7 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
                       <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--c-fg)' }}>Enable file-level detection</div>
                       <div style={{ fontSize: 12, color: 'var(--c-fg-muted)', marginTop: 2 }}>Block pushes that break existing consumers</div>
                     </div>
-                    <Toggle checked={breaking} onChange={setBreaking}/>
+                    <Toggle ariaLabel="Enable file-level detection" checked={breaking} onChange={setBreaking}/>
                   </Card>
                 </div>
               </div>

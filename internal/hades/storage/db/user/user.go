@@ -22,7 +22,10 @@ type Storage interface {
 	// sqlutil.LikePrefix for why an unescaped term is a full-table wildcard.
 	List(ctx context.Context, query string, limit, offset int) ([]*identityv1.User, error)
 	Update(ctx context.Context, userID, description, url string) (*identityv1.User, error)
-	IncrementFailedLogins(ctx context.Context, userID string) error
+	// IncrementFailedLogins adds one to the failed-login count and returns the
+	// new count. It is one statement, so concurrent failures each get their
+	// own number.
+	IncrementFailedLogins(ctx context.Context, userID string) (int, error)
 	ResetFailedLogins(ctx context.Context, userID string) error
 	LockUntil(ctx context.Context, userID string, until time.Time) error
 	SetEmailVerified(ctx context.Context, userID string) error

@@ -133,7 +133,7 @@ export default function PageSettings() {
                         <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--c-fg)', marginBottom: 3 }}>{item.label}</div>
                         <div style={{ fontSize: 12, color: 'var(--c-fg-muted)' }}>{item.sub}</div>
                       </div>
-                      <Toggle checked={item.val} onChange={item.set}/>
+                      <Toggle ariaLabel={item.label} checked={item.val} onChange={item.set}/>
                     </div>
                   </React.Fragment>
                 ))}
@@ -188,7 +188,7 @@ export default function PageSettings() {
                 <div><label style={{ fontSize: 12, fontWeight: 500, color: 'var(--c-fg-muted)', display: 'block', marginBottom: 6 }}>Confirm new password</label><Input value={confirmPass} onChange={setConfirmPass} type="password" placeholder="Re-enter new password"/></div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 0' }}>
                   <div style={{ flex: 1 }}><div style={{ fontSize: 13, fontWeight: 500, color: 'var(--c-fg)' }}>Revoke all other sessions</div><div style={{ fontSize: 12, color: 'var(--c-fg-muted)', marginTop: 2 }}>Sign out of all other devices after changing password</div></div>
-                  <Toggle checked={revokeOtherSessions} onChange={setRevokeOtherSessions}/>
+                  <Toggle ariaLabel="Revoke all other sessions" checked={revokeOtherSessions} onChange={setRevokeOtherSessions}/>
                 </div>
                 <Btn variant="primary" onClick={changePassword} disabled={passLoading}>{passLoading ? 'Saving…' : 'Change Password'}</Btn>
               </div>

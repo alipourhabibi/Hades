@@ -15,6 +15,7 @@ import (
 	v1 "github.com/alipourhabibi/Hades/api/gen/api/auth/v1"
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/apitoken"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
 	"github.com/alipourhabibi/Hades/utils/connerr"
 	utilscrypto "github.com/alipourhabibi/Hades/utils/crypto"
@@ -144,9 +145,11 @@ func (s *Server) PollDeviceToken(ctx context.Context, in *connect.Request[v1.Pol
 	// the failed update rather than leaving a second live credential behind.
 	userID := *grant.UserID
 	_, err = s.uow.Do(ctx, func(txCtx context.Context) (interface{}, error) {
-		tokenRow, err := s.apiTokenDB.Create(txCtx, userID, "device-flow", prefix, tokenHash, deviceTokenScopes, nil)
+		// The same cap as CreateAPIToken. Without it, device logins minted
+		// tokens past the limit.
+		tokenRow, err := s.apiTokenDB.CreateWithinLimit(txCtx, maxAPITokensPerUser, userID, "device-flow", prefix, tokenHash, deviceTokenScopes, nil)
 		if err != nil {
-			return nil, connerr.FromDB(err)
+			return nil, err
 		}
 		if err := s.deviceGrantDB.AttachToken(txCtx, grant.ID, tokenRow.ID); err != nil {
 			return nil, err
@@ -156,6 +159,11 @@ func (s *Server) PollDeviceToken(ctx context.Context, in *connect.Request[v1.Pol
 	if err != nil {
 		if errors.Is(err, devicegrant.ErrTokenAlreadyIssued) {
 			return nil, connerr.FailedPrecondition("a token has already been issued for this device code")
+		}
+		// The grant stays approved. After the user revokes a token, the next
+		// poll gets one, until the device code expires.
+		if errors.Is(err, apitoken.ErrLimitReached) {
+			return nil, connerr.ResourceExhausted("maximum number of active API tokens reached; revoke one first")
 		}
 		s.logger.Error("failed to issue device flow token", "error", err, "procedure", "PollDeviceToken", "user_id", userID)
 		return nil, connerr.FromDB(err)

@@ -141,7 +141,8 @@ function ModuleDetailContent() {
         setSettingsDesc(m.description || '');
         setSettingsPublic(isPublic(m.visibility));
         setSettingsLintPreset(typeof m.lintPreset === 'string' ? m.lintPreset : 'LINT_PRESET_DEFAULT');
-        setSettingsBreaking(m.breakingEnabled !== false);
+        // The API leaves out a false bool, so only an explicit true means on.
+        setSettingsBreaking(m.breakingEnabled === true);
         addRecentModule({ owner, name: moduleName, fullName: `${owner}/${moduleName}`, visibility: isPublic(m.visibility) ? 'public' : 'private' });
         Promise.allSettled([
           rpcFetch<{ commits: Commit[]; nextPageToken?: string }>('/hades.api.registry.v1.CommitService/ListCommits', { owner, module: moduleName }),
@@ -219,7 +220,7 @@ function ModuleDetailContent() {
     'lint:',
     '  use:',
     `    - ${lintRule}`,
-    ...(mod.breakingEnabled !== false ? ['breaking:', '  use:', '    - FILE'] : []),
+    ...(mod.breakingEnabled === true ? ['breaking:', '  use:', '    - FILE'] : []),
   ].join('\n');
   const dirSegments = dirPath ? dirPath.split('/').filter(Boolean) : [];
   const sortedEntries = [...dirEntries].sort((a, b) => { const aD = isEntryDir(a.type); const bD = isEntryDir(b.type); if (aD !== bD) return aD ? -1 : 1; return a.name.localeCompare(b.name); });
@@ -465,7 +466,7 @@ function ModuleDetailContent() {
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div><div style={{ fontSize: 13, fontWeight: 500, color: 'var(--c-fg)' }}>Public visibility</div><div style={{ fontSize: 12, color: 'var(--c-fg-muted)', marginTop: 2 }}>Anyone can view this module if enabled</div></div>
-              <Toggle checked={settingsPublic} onChange={v => { setSettingsPublic(v); setSettingsSaved(false); }} />
+              <Toggle ariaLabel="Public visibility" checked={settingsPublic} onChange={v => { setSettingsPublic(v); setSettingsSaved(false); }} />
             </div>
             <div>
               <label style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--c-fg)', marginBottom: 6 }}>Lint preset</label>
@@ -482,7 +483,7 @@ function ModuleDetailContent() {
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div><div style={{ fontSize: 13, fontWeight: 500, color: 'var(--c-fg)' }}>Breaking change detection</div><div style={{ fontSize: 12, color: 'var(--c-fg-muted)', marginTop: 2 }}>Reject pushes that introduce breaking changes</div></div>
-              <Toggle checked={settingsBreaking} onChange={v => { setSettingsBreaking(v); setSettingsSaved(false); }} />
+              <Toggle ariaLabel="Breaking change detection" checked={settingsBreaking} onChange={v => { setSettingsBreaking(v); setSettingsSaved(false); }} />
             </div>
             <div>
               <Btn

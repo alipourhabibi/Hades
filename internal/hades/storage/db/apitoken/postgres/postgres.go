@@ -53,6 +53,46 @@ func (s *APITokenStorage) Create(ctx context.Context, userID, name, prefix, toke
 	))
 }
 
+// CreateWithinLimit locks the user row first. Each statement in READ COMMITTED
+// gets a new snapshot, so the count after the lock sees every token that
+// committed before it. One statement would not work: its snapshot is taken
+// before the lock wait.
+func (s *APITokenStorage) CreateWithinLimit(ctx context.Context, limit int, userID, name, prefix, tokenHash string, scopes []string, expiresAt *time.Time) (*apitoken.Row, error) {
+	var row *apitoken.Row
+	err := s.inTx(ctx, func(q txkeys.PgxQuerier) error {
+		var one int
+		if err := q.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&one); err != nil {
+			return err
+		}
+		var live int
+		if err := q.QueryRow(ctx,
+			`SELECT COUNT(*) FROM api_tokens
+			 WHERE user_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())`,
+			userID).Scan(&live); err != nil {
+			return err
+		}
+		if live >= limit {
+			return apitoken.ErrLimitReached
+		}
+		var err error
+		row, err = scanAPITokenRow(q.QueryRow(ctx,
+			`INSERT INTO api_tokens (user_id, name, prefix, token_hash, scopes, expires_at)
+			 VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+apiTokenColumns,
+			userID, name, prefix, tokenHash, scopes, expiresAt,
+		))
+		return err
+	})
+	return row, err
+}
+
+// inTx runs fn in the caller's transaction, or in a new one.
+func (s *APITokenStorage) inTx(ctx context.Context, fn func(txkeys.PgxQuerier) error) error {
+	if tx, ok := txkeys.PgxTxFromContext(ctx); ok {
+		return fn(tx)
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(tx) })
+}
+
 func (s *APITokenStorage) GetByTokenHash(ctx context.Context, tokenHash string) (*apitoken.Row, error) {
 	return scanAPITokenRow(s.q(ctx).QueryRow(ctx, `SELECT `+apiTokenColumns+` FROM api_tokens WHERE token_hash = $1`, tokenHash))
 }

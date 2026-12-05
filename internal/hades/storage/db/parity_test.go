@@ -4,21 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	authv1 "github.com/alipourhabibi/Hades/api/gen/api/auth/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/apitoken"
 	commitpkg "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
 )
 
 // Backend-parity tests.
@@ -756,5 +762,148 @@ func TestCommitDepAddAndClosureAcceptNothing(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, reachable)
 		assert.Empty(t, edges)
+	})
+}
+
+// TestModuleBreakingEnabledRoundTrips covers the breaking flag at the storage layer. The
+// flag must read back as written on both backends, and UpdateModule must turn
+// it on for a module made with it off, since old rows were not backfilled.
+func TestModuleBreakingEnabledRoundTrips(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+
+		for _, want := range []bool{true, false} {
+			name := fmt.Sprintf("brk-%t", want)
+			_, err := store.Module().Create(ctx, name, alice.Id, moduleVisibilityPublic,
+				registryv1.ModuleState_MODULE_STATE_ACTIVE, "", "", "", "main",
+				registryv1.LintPreset_LINT_PRESET_DEFAULT, want)
+			require.NoError(t, err)
+			got, err := store.Module().GetModuleByOwnerAndName(ctx, "alice", name)
+			require.NoError(t, err)
+			assert.Equalf(t, want, got.BreakingEnabled, "module %s", name)
+		}
+
+		// A description change leaves the flag alone.
+		_, err := store.Module().Update(ctx, &registryv1.UpdateModuleRequest{
+			Owner: "alice", Name: "brk-false", Description: proto.String("still off"),
+		})
+		require.NoError(t, err)
+		got, err := store.Module().GetModuleByOwnerAndName(ctx, "alice", "brk-false")
+		require.NoError(t, err)
+		assert.False(t, got.BreakingEnabled, "an update that does not name the flag must not change it")
+
+		_, err = store.Module().Update(ctx, &registryv1.UpdateModuleRequest{
+			Owner: "alice", Name: "brk-false", BreakingEnabled: proto.Bool(true),
+		})
+		require.NoError(t, err)
+		got, err = store.Module().GetModuleByOwnerAndName(ctx, "alice", "brk-false")
+		require.NoError(t, err)
+		assert.True(t, got.BreakingEnabled, "UpdateModule turns the check on for an old module")
+	})
+}
+
+// Concurrent failed logins each get their own count. Login locks on the count
+// the increment returns, so a burst of wrong passwords must reach the limit.
+func TestIncrementFailedLoginsCountsEachAttempt(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+
+		const n = 8
+		counts := make(chan int, n)
+		var wg sync.WaitGroup
+		for range n {
+			wg.Go(func() {
+				c, err := store.User().IncrementFailedLogins(ctx, alice.Id)
+				assert.NoError(t, err)
+				counts <- c
+			})
+		}
+		wg.Wait()
+		close(counts)
+
+		var got []int
+		for c := range counts {
+			got = append(got, c)
+		}
+		slices.Sort(got)
+		assert.Equal(t, []int{1, 2, 3, 4, 5, 6, 7, 8}, got)
+	})
+}
+
+// The token cap holds under parallel creates, and revoked or expired tokens do
+// not count against it.
+func TestAPITokenCreateWithinLimit(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		tokens := store.APIToken()
+		const limit = 50
+
+		for i := range limit - 3 {
+			_, err := tokens.Create(ctx, alice.Id, "live", "p", fmt.Sprintf("live-%d", i), nil, nil)
+			require.NoError(t, err)
+		}
+		revoked, err := tokens.Create(ctx, alice.Id, "revoked", "p", "revoked", nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, tokens.Revoke(ctx, revoked.ID))
+		past := time.Now().Add(-time.Hour)
+		_, err = tokens.Create(ctx, alice.Id, "expired", "p", "expired", nil, &past)
+		require.NoError(t, err)
+
+		const n = 8
+		var ok, full atomic.Int32
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Go(func() {
+				_, err := tokens.CreateWithinLimit(ctx, limit, alice.Id, "burst", "p", fmt.Sprintf("burst-%d", i), nil, nil)
+				switch {
+				case err == nil:
+					ok.Add(1)
+				case errors.Is(err, apitoken.ErrLimitReached):
+					full.Add(1)
+				default:
+					t.Errorf("CreateWithinLimit: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		assert.Equal(t, int32(3), ok.Load(), "only the 3 free slots are filled")
+		assert.Equal(t, int32(n-3), full.Load())
+	})
+}
+
+// The compensation pass gets old pending rows only. A name with a newer
+// pending row is left out, because that operation may still be running.
+func TestGitalyOpLogListStalePending(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		log := store.GitalyOpLog()
+		const op = gitalyoplog.OpCreateModule
+
+		old, err := log.CreatePending(ctx, op, "alice/old", alice.Id)
+		require.NoError(t, err)
+		_, err = log.CreatePending(ctx, op, "alice/busy", alice.Id)
+		require.NoError(t, err)
+		done, err := log.CreatePending(ctx, op, "alice/done", alice.Id)
+		require.NoError(t, err)
+		require.NoError(t, log.UpdateStatus(ctx, done, gitalyoplog.StatusCompleted, "", ""))
+		_, err = log.CreatePending(ctx, gitalyoplog.OpCommitFiles, "alice/push", alice.Id)
+		require.NoError(t, err)
+
+		// SQLite keeps whole seconds, so wait well past the 1s age.
+		time.Sleep(2500 * time.Millisecond)
+		_, err = log.CreatePending(ctx, op, "alice/busy", alice.Id)
+		require.NoError(t, err)
+		_, err = log.CreatePending(ctx, op, "alice/young", alice.Id)
+		require.NoError(t, err)
+
+		got, err := log.ListStalePending(ctx, op, time.Second)
+		require.NoError(t, err)
+		require.Len(t, got, 1, "%+v", got)
+		assert.Equal(t, old, got[0].ID)
+		assert.Equal(t, "alice/old", got[0].ModuleName)
 	})
 }
