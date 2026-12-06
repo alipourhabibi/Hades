@@ -52,6 +52,7 @@ func (uow *PGUnitOfWork) Do(ctx context.Context, fn TransactionFN, timeout time.
 	// Inject the transaction into the context so storage implementations can
 	// use it transparently via txkeys.PgxTxFromContext.
 	txCtx := context.WithValue(ctx, txkeys.PgxTxKey{}, tx)
+	txCtx, afterCommit := txkeys.WithAfterCommit(txCtx)
 
 	result, err := fn(txCtx)
 	if err != nil {
@@ -71,6 +72,7 @@ func (uow *PGUnitOfWork) Do(ctx context.Context, fn TransactionFN, timeout time.
 	if commitErr := tx.Commit(ctx); commitErr != nil {
 		return nil, fmt.Errorf("transaction commit failed: %w", commitErr)
 	}
+	afterCommit(ctx)
 
 	return result, nil
 }
@@ -98,6 +100,7 @@ func (uow *SQLiteUnitOfWork) Do(ctx context.Context, fn TransactionFN, timeout t
 	}
 
 	txCtx := context.WithValue(ctx, txkeys.SQLTxKey{}, tx)
+	txCtx, afterCommit := txkeys.WithAfterCommit(txCtx)
 
 	result, err := fn(txCtx)
 	if err != nil {
@@ -113,6 +116,7 @@ func (uow *SQLiteUnitOfWork) Do(ctx context.Context, fn TransactionFN, timeout t
 	if commitErr := tx.Commit(); commitErr != nil {
 		return nil, fmt.Errorf("transaction commit failed: %w", commitErr)
 	}
+	afterCommit(ctx)
 
 	return result, nil
 }

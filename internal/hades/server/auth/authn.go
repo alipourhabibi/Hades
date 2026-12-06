@@ -315,7 +315,11 @@ func (s *Server) Logout(ctx context.Context, in *connect.Request[v1.LogoutReques
 		hash := utilscrypto.HashToken(rawToken)
 		session, err := s.sessionStorage.GetByTokenHash(ctx, hash)
 		if err == nil {
-			_ = s.sessionStorage.Revoke(ctx, session.ID)
+			// Logout answers success either way. A failed revoke is logged so
+			// a session that stays live is not silent.
+			if err := s.sessionStorage.Revoke(ctx, session.ID); err != nil {
+				s.logger.Error("failed to revoke session on logout", "error", err, "procedure", "Logout", "user_id", user.Id)
+			}
 		}
 	}
 	if s.auditLogDB != nil {

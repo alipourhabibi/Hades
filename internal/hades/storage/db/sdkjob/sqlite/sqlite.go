@@ -58,7 +58,7 @@ func (s *SQLiteSDKJobStorage) ClaimPending(ctx context.Context, limit int) ([]*s
 SELECT id FROM sdk_jobs
 WHERE status = 'pending' AND attempts < ?
 ORDER BY created_at
-LIMIT ?`, sdkjob.MaxAttempts, limit)
+LIMIT ?+0`, sdkjob.MaxAttempts, limit)
 	if err != nil {
 		return nil, err
 	}

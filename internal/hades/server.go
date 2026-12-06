@@ -28,6 +28,7 @@ import (
 	metasvc "github.com/alipourhabibi/Hades/internal/hades/server/meta"
 	"github.com/alipourhabibi/Hades/internal/hades/server/module"
 	notificationsvc "github.com/alipourhabibi/Hades/internal/hades/server/notification"
+	"github.com/alipourhabibi/Hades/internal/hades/sessioncache"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git/gitfactory"
@@ -131,7 +132,14 @@ func NewServer(ctx context.Context, c *config.Config) (*SchemaRegistryServer, er
 		return nil, fmt.Errorf("server: opa engine: %w", err)
 	}
 
-	authorizationServer := authorization.NewServer(ss.logger, ss.db.User(), ss.db.Session(), opaEngine)
+	// The session cache is on only where a revoke reaches every process.
+	sessions, users := ss.db.Session(), ss.db.User()
+	if sessioncache.Enabled(c.Backends.Cache == config.CacheRedis, c.Backends.Database != config.DatabasePostgres) {
+		ws, wu := sessioncache.Wrap(sessions, users, cacheBackend, ss.logger)
+		sessions, users = ws, wu
+	}
+
+	authorizationServer := authorization.NewServer(ss.logger, users, sessions, opaEngine)
 	authorizationServer.
 		WithAPITokenStorage(ss.db.APIToken()).
 		WithTOTPSecretStorage(ss.db.TOTPSecret()).
@@ -170,8 +178,8 @@ func NewServer(ctx context.Context, c *config.Config) (*SchemaRegistryServer, er
 		NotificationDB:      ss.db.Notification(),
 		GitStorage:          ss.gitStorage,
 		GitalyOpLog:         ss.db.GitalyOpLog(),
-		UserDB:              ss.db.User(),
-		SessionDB:           ss.db.Session(),
+		UserDB:              users,
+		SessionDB:           sessions,
 		UoW:                 ss.db,
 		SDKConfig:           c.SDK,
 		ProtoLinter:         lint.New(c.SDK.BufBin),

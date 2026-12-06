@@ -236,7 +236,7 @@ func (c *SQLiteCommitStorage) ListByModule(ctx context.Context, moduleID string,
 	// one-second resolution, and without a second key a page boundary can drop
 	// or repeat a commit when several land in the same second.
 	rows, err := c.q(ctx).QueryContext(ctx,
-		`SELECT `+sqliteCommitJoinCols+` WHERE c.module_id = ? ORDER BY c.create_time DESC, c.rowid DESC LIMIT ? OFFSET ?`, moduleID, limit, offset)
+		`SELECT `+sqliteCommitJoinCols+` WHERE c.module_id = ? ORDER BY c.create_time DESC, c.rowid DESC LIMIT ?+0 OFFSET ?`, moduleID, limit, offset)
 	if err != nil {
 		return nil, err
 	}

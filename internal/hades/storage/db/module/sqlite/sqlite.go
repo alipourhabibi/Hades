@@ -164,12 +164,12 @@ func (m *SQLiteModuleStorage) ListModules(ctx context.Context, ownerUsername str
 	)
 	if ownerUsername == "" {
 		rows, err = m.q(ctx).QueryContext(ctx,
-			`SELECT `+sqliteModuleCols+sqliteModuleFrom+` ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`, limit, offset)
+			`SELECT `+sqliteModuleCols+sqliteModuleFrom+` ORDER BY modules.create_time DESC LIMIT ?+0 OFFSET ?`, limit, offset)
 	} else {
 		rows, err = m.q(ctx).QueryContext(ctx, `
 SELECT `+sqliteModuleCols+sqliteModuleFrom+`
 WHERE owner.username = ?
-ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`, ownerUsername, limit, offset)
+ORDER BY modules.create_time DESC LIMIT ?+0 OFFSET ?`, ownerUsername, limit, offset)
 	}
 	if err != nil {
 		return nil, err
@@ -275,11 +275,11 @@ func (m *SQLiteModuleStorage) ListVisibleModules(ctx context.Context, ownerUsern
 	var query string
 	if ownerUsername == "" {
 		query = `SELECT ` + sqliteModuleCols + sqliteModuleFrom + ` WHERE ` + sqliteVisibilityPredicate +
-			` ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`
+			` ORDER BY modules.create_time DESC LIMIT ?+0 OFFSET ?`
 	} else {
 		query = `SELECT ` + sqliteModuleCols + sqliteModuleFrom + `
 WHERE owner.username = ? AND ` + sqliteVisibilityPredicate + `
-ORDER BY modules.create_time DESC LIMIT ? OFFSET ?`
+ORDER BY modules.create_time DESC LIMIT ?+0 OFFSET ?`
 		args = append([]interface{}{ownerUsername}, args...)
 	}
 	args = append(args, limit, offset)

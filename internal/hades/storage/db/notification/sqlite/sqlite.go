@@ -65,7 +65,7 @@ func (s *SQLiteNotificationStorage) ListForUser(ctx context.Context, userID stri
 	userID = sqlutil.ID(userID)
 	rows, err := s.q(ctx).QueryContext(ctx, `
 SELECT id, type, title, COALESCE(body,''), COALESCE(resource_id,''), read_at, created_at
-FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`, userID, limit, offset)
+FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?+0 OFFSET ?`, userID, limit, offset)
 	if err != nil {
 		return nil, err
 	}

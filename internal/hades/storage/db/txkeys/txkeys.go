@@ -43,3 +43,34 @@ func SQLTxFromContext(ctx context.Context) (*sql.Tx, bool) {
 	tx, ok := ctx.Value(SQLTxKey{}).(*sql.Tx)
 	return tx, ok
 }
+
+type afterCommitKey struct{}
+
+type afterCommitQueue struct {
+	fns []func(context.Context)
+}
+
+// WithAfterCommit gives ctx a queue for AfterCommit. The UnitOfWork calls the
+// returned run once the transaction has committed.
+func WithAfterCommit(ctx context.Context) (context.Context, func(context.Context)) {
+	q := &afterCommitQueue{}
+	return context.WithValue(ctx, afterCommitKey{}, q), func(ctx context.Context) {
+		for _, fn := range q.fns {
+			fn(ctx)
+		}
+	}
+}
+
+// AfterCommit runs fn once the transaction in ctx commits, and never if it
+// rolls back. Outside a transaction it runs fn now.
+//
+// fn cannot fail the work: the commit is done by then. A cache must be
+// cleared after the commit, not before. Cleared before, a reader can fill it
+// again with the old row while the commit is still pending.
+func AfterCommit(ctx context.Context, fn func(context.Context)) {
+	if q, ok := ctx.Value(afterCommitKey{}).(*afterCommitQueue); ok {
+		q.fns = append(q.fns, fn)
+		return
+	}
+	fn(ctx)
+}
