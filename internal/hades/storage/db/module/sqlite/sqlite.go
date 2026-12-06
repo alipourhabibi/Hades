@@ -259,7 +259,7 @@ const sqliteVisibilityPredicate = `(
 )`
 
 // ListVisibleModules implements module.Storage.
-func (m *SQLiteModuleStorage) ListVisibleModules(ctx context.Context, ownerUsername, subject, subjectID string, limit, offset int) ([]*registryv1.Module, error) {
+func (m *SQLiteModuleStorage) ListVisibleModules(ctx context.Context, ownerUsername, query, subject, subjectID string, limit, offset int) ([]*registryv1.Module, error) {
 	// SQLite stores identifiers without hyphens; see sqlutil.ID.
 	subjectID = sqlutil.ID(subjectID)
 	if limit <= 0 {
@@ -272,19 +272,21 @@ func (m *SQLiteModuleStorage) ListVisibleModules(ctx context.Context, ownerUsern
 	// The predicate names each parameter twice, so every value is bound twice.
 	args := []interface{}{subjectID, subjectID, subject, subject}
 
-	var query string
-	if ownerUsername == "" {
-		query = `SELECT ` + sqliteModuleCols + sqliteModuleFrom + ` WHERE ` + sqliteVisibilityPredicate +
-			` ORDER BY modules.create_time DESC LIMIT ?+0 OFFSET ?`
-	} else {
-		query = `SELECT ` + sqliteModuleCols + sqliteModuleFrom + `
-WHERE owner.username = ? AND ` + sqliteVisibilityPredicate + `
-ORDER BY modules.create_time DESC LIMIT ?+0 OFFSET ?`
-		args = append([]interface{}{ownerUsername}, args...)
+	// One backslash in the ESCAPE literal: this is a raw string. Names are
+	// lowercase and the caller lowercases the query, so LIKE matches the same
+	// rows as on PostgreSQL.
+	stmt := `SELECT ` + sqliteModuleCols + sqliteModuleFrom + `
+WHERE ` + sqliteVisibilityPredicate + `
+  AND (? = '' OR owner.username || '/' || modules.name LIKE '%' || ? || '%' ESCAPE '\')`
+	args = append(args, query, sqlutil.LikePrefix(query))
+	if ownerUsername != "" {
+		stmt += ` AND owner.username = ?`
+		args = append(args, ownerUsername)
 	}
+	stmt += ` ORDER BY modules.create_time DESC LIMIT ?+0 OFFSET ?`
 	args = append(args, limit, offset)
 
-	rows, err := m.q(ctx).QueryContext(ctx, query, args...)
+	rows, err := m.q(ctx).QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, err
 	}

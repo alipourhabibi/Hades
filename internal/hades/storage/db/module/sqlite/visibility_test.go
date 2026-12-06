@@ -97,7 +97,7 @@ func TestListVisibleModules_AnonymousSeesOnlyPublic(t *testing.T) {
 	seedVisibilityFixture(t, db)
 	store := NewModule(db, nil)
 
-	got, err := store.ListVisibleModules(context.Background(), "", "", "", 50, 0)
+	got, err := store.ListVisibleModules(context.Background(), "", "", "", "", 50, 0)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"alice/public"}, names(got))
@@ -108,7 +108,7 @@ func TestListVisibleModules_NamespaceBindingGrantsPrivate(t *testing.T) {
 	seedVisibilityFixture(t, db)
 	store := NewModule(db, nil)
 
-	got, err := store.ListVisibleModules(context.Background(), "", "alice", "u-alice", 50, 0)
+	got, err := store.ListVisibleModules(context.Background(), "", "", "alice", "u-alice", 50, 0)
 
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"alice/public", "alice/private"}, names(got))
@@ -120,7 +120,7 @@ func TestListVisibleModules_UnrelatedUserSeesOnlyPublic(t *testing.T) {
 	seedVisibilityFixture(t, db)
 	store := NewModule(db, nil)
 
-	got, err := store.ListVisibleModules(context.Background(), "", "bob", "u-bob", 50, 0)
+	got, err := store.ListVisibleModules(context.Background(), "", "", "bob", "u-bob", 50, 0)
 
 	require.NoError(t, err)
 	// bob owns bob/private, so ownership alone admits it even with no binding.
@@ -136,7 +136,7 @@ func TestListVisibleModules_ExactDomainBinding(t *testing.T) {
 	require.NoError(t, err)
 	store := NewModule(db, nil)
 
-	got, err := store.ListVisibleModules(context.Background(), "", "carol", "u-carol", 50, 0)
+	got, err := store.ListVisibleModules(context.Background(), "", "", "carol", "u-carol", 50, 0)
 
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"alice/public", "bob/private"}, names(got))
@@ -150,7 +150,7 @@ func TestListVisibleModules_OrgMembershipBinding(t *testing.T) {
 	require.NoError(t, err)
 	store := NewModule(db, nil)
 
-	got, err := store.ListVisibleModules(context.Background(), "", "dave", "u-dave", 50, 0)
+	got, err := store.ListVisibleModules(context.Background(), "", "", "dave", "u-dave", 50, 0)
 
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"alice/public", "acme/private"}, names(got))
@@ -161,7 +161,7 @@ func TestListVisibleModules_FiltersByOwner(t *testing.T) {
 	seedVisibilityFixture(t, db)
 	store := NewModule(db, nil)
 
-	got, err := store.ListVisibleModules(context.Background(), "alice", "alice", "u-alice", 50, 0)
+	got, err := store.ListVisibleModules(context.Background(), "alice", "", "alice", "u-alice", 50, 0)
 
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"alice/public", "alice/private"}, names(got))
@@ -177,7 +177,7 @@ func TestListVisibleModules_EmptySubjectIDDoesNotMatchOwner(t *testing.T) {
 	require.NoError(t, err)
 	store := NewModule(db, nil)
 
-	got, err := store.ListVisibleModules(context.Background(), "", "", "", 50, 0)
+	got, err := store.ListVisibleModules(context.Background(), "", "", "", "", 50, 0)
 
 	require.NoError(t, err)
 	assert.NotContains(t, names(got), "ghost/private")
@@ -188,11 +188,11 @@ func TestListVisibleModules_Pagination(t *testing.T) {
 	seedVisibilityFixture(t, db)
 	store := NewModule(db, nil)
 
-	first, err := store.ListVisibleModules(context.Background(), "", "alice", "u-alice", 1, 0)
+	first, err := store.ListVisibleModules(context.Background(), "", "", "alice", "u-alice", 1, 0)
 	require.NoError(t, err)
 	require.Len(t, first, 1)
 
-	second, err := store.ListVisibleModules(context.Background(), "", "alice", "u-alice", 1, 1)
+	second, err := store.ListVisibleModules(context.Background(), "", "", "alice", "u-alice", 1, 1)
 	require.NoError(t, err)
 	require.Len(t, second, 1)
 

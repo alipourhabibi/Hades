@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { IconX, IconCheck, IconSearch, IconPackage, IconGlobe, IconLock, IconAlert } from '../icons';
 import Btn from '../ui/Button';
 import Input from '../ui/Input';
@@ -26,12 +26,21 @@ const LINT_PRESETS = [
   { id: 'COMMENTS', label: 'COMMENTS', desc: 'DEFAULT + all comment rules' },
 ];
 
-const DEPS_SEARCH = [
-  { name: `${DOMAIN}/googleapis/googleapis`,           desc: 'Google API protos' },
-  { name: `${DOMAIN}/bufbuild/protovalidate`,          desc: 'Validation rules for Protobuf' },
-  { name: `${DOMAIN}/grpc/grpc`,                       desc: 'gRPC service definitions' },
-  { name: `${DOMAIN}/envoyproxy/protoc-gen-validate`,  desc: 'Legacy PGV annotations' },
-];
+// A module as ListModules returns it, only the fields the search shows.
+interface DepResult {
+  name: string;
+  ownerName: string;
+  description?: string;
+  visibility?: string;
+}
+
+// withDeps adds a deps list to a buf.yaml. deps is a top-level key, so it can
+// go at the end.
+function withDeps(yaml: string, deps: string[]): string {
+  if (!deps.length) return yaml;
+  const base = yaml.endsWith('\n') ? yaml : yaml + '\n';
+  return base + ['deps:', ...deps.map(d => `  - ${d}`)].join('\n') + '\n';
+}
 
 function cleanError(msg: string): string {
   // Convert raw DB constraint errors to readable messages
@@ -77,21 +86,56 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
       .catch(() => {});
   }, []);
 
-  const filteredDeps = DEPS_SEARCH.filter(d => d.name.includes(depSearch) && !deps.includes(d.name));
+  // Live search of the registry. The server matches the text against
+  // "owner/name" and returns only modules the caller may read.
+  const [depResults, setDepResults] = useState<DepResult[]>([]);
+  const [depSearching, setDepSearching] = useState(false);
+  const [depError, setDepError] = useState('');
+  const depTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const depTerm = useRef('');
+
+  useEffect(() => {
+    if (depTimer.current) clearTimeout(depTimer.current);
+    // A pasted full name starts with the registry host.
+    const term = depSearch.trim().replace(new RegExp(`^${DOMAIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`), '');
+    depTerm.current = term;
+    setDepError('');
+    if (!term) { setDepResults([]); setDepSearching(false); return; }
+    setDepSearching(true);
+    depTimer.current = setTimeout(() => {
+      rpcFetch<{ modules?: DepResult[] }>(
+        '/hades.api.registry.v1.ModuleService/ListModules',
+        // The server refuses a query over 65 characters.
+        { query: term.slice(0, 65), page_size: 20 }
+      )
+        .then(res => { if (depTerm.current === term) setDepResults(res.modules || []); })
+        .catch(e => { if (depTerm.current === term) setDepError(e instanceof Error ? e.message : String(e)); })
+        .finally(() => { if (depTerm.current === term) setDepSearching(false); });
+    }, 400);
+    return () => { if (depTimer.current) clearTimeout(depTimer.current); };
+  }, [depSearch]);
+
+  const depName = (m: DepResult) => `${DOMAIN}/${m.ownerName}/${m.name}`;
+  const filteredDeps = depResults.filter(m =>
+    !(m.ownerName === owner && m.name === name) && !deps.includes(depName(m)));
   const addDep = (n: string) => setDeps(d => [...d, n]);
   const remDep = (n: string) => setDeps(d => d.filter(x => x !== n));
 
-  const bufYaml = [
+  const bufYaml = withDeps([
     'version: v2',
     'modules:',
     '  - path: .',
     `    name: ${DOMAIN}/${owner}/${name || 'my-module'}`,
-    ...(deps.length ? ['deps:', ...deps.map(d => `  - ${d}`)] : []),
     'lint:',
     '  use:',
     `    - ${lintPreset}`,
     ...(breaking ? ['breaking:', '  use:', '    - FILE'] : []),
-  ].join('\n');
+  ].join('\n'), deps);
+
+  // The Published step shows the buf.yaml the server wrote, plus the deps the
+  // user picked. If the read fails it shows the preview and says so.
+  const [publishedYaml, setPublishedYaml] = useState('');
+  const [publishedIsPreview, setPublishedIsPreview] = useState(false);
 
   const nameValid = name.trim().length >= 2 && /^[a-z][a-z0-9-]*$/.test(name);
   const canNext = step === 0 ? nameValid : true;
@@ -144,8 +188,23 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
       );
       // name is the module alone and the owner is its own field. Splitting
       // name on "/" made the owner equal the module name.
-      setCreatedOwner(res.module?.ownerName || owner);
-      setCreatedName(res.module?.name || name);
+      const newOwner = res.module?.ownerName || owner;
+      const newName = res.module?.name || name;
+      setCreatedOwner(newOwner);
+      setCreatedName(newName);
+      try {
+        const file = await rpcFetch<{ content?: string }>(
+          '/hades.api.registry.v1.CommitService/GetFileContent',
+          { owner: newOwner, module: newName, path: 'buf.yaml' }
+        );
+        // content is bytes, so JSON carries it as base64. Decode as UTF-8.
+        const bytes = Uint8Array.from(atob(file.content || ''), c => c.charCodeAt(0));
+        setPublishedYaml(withDeps(new TextDecoder().decode(bytes), deps));
+        setPublishedIsPreview(false);
+      } catch {
+        setPublishedYaml(bufYaml);
+        setPublishedIsPreview(true);
+      }
       setStep(4);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -284,19 +343,28 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
           {step === 1 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div style={{ fontSize: 13, color: 'var(--c-fg-muted)', lineHeight: 1.6 }}>
-                Add {DOMAIN} modules your protos import. These will be added to your <code style={{ fontFamily: "'IBM Plex Mono', monospace" }}>buf.yaml</code>.
+                Add {DOMAIN} modules your protos import. Hades does not save these. They go into the <code style={{ fontFamily: "'IBM Plex Mono', monospace" }}>buf.yaml</code> shown at the end, and count after you push with that file.
               </div>
               <Input value={depSearch} onChange={setDepSearch} placeholder={`Search ${DOMAIN} registry…`} prefix={<IconSearch size={14}/>}/>
-              {depSearch && filteredDeps.length > 0 && (
+              {depError && (
+                <div style={{ fontSize: 12, color: 'var(--c-danger)' }}>Search failed: {depError}</div>
+              )}
+              {depSearch.trim() && !depSearching && !depError && filteredDeps.length === 0 && (
+                <div style={{ fontSize: 12, color: 'var(--c-fg-subtle)' }}>No module matches</div>
+              )}
+              {depSearch.trim() && filteredDeps.length > 0 && (
                 <div style={{ border: '1px solid var(--c-border)', borderRadius: 8, overflow: 'hidden' }}>
-                  {filteredDeps.map((d, i) => (
-                    <div key={d.name} onClick={() => addDep(d.name)}
+                  {filteredDeps.map((m, i) => (
+                    <div key={depName(m)} onClick={() => addDep(depName(m))}
                       style={{ padding: '11px 16px', display: 'flex', gap: 12, alignItems: 'center', cursor: 'pointer', borderBottom: i < filteredDeps.length - 1 ? '1px solid var(--c-border-muted)' : 'none' }}
                       onMouseEnter={e => (e.currentTarget as HTMLElement).style.background = 'var(--c-bg-overlay)'}
                       onMouseLeave={e => (e.currentTarget as HTMLElement).style.background = 'transparent'}
                     >
-                      <code style={{ fontSize: 12, fontFamily: "'IBM Plex Mono', monospace", color: 'var(--c-accent)', flex: 1 }}>{d.name}</code>
-                      <span style={{ fontSize: 12, color: 'var(--c-fg-subtle)' }}>{d.desc}</span>
+                      <code style={{ fontSize: 12, fontFamily: "'IBM Plex Mono', monospace", color: 'var(--c-accent)', flex: 1 }}>{depName(m)}</code>
+                      {m.visibility === 'MODULE_VISIBILITY_PRIVATE' && (
+                        <span style={{ fontSize: 11, color: 'var(--c-fg-subtle)', display: 'flex', gap: 4, alignItems: 'center' }}><IconLock size={11}/>Private</span>
+                      )}
+                      <span style={{ fontSize: 12, color: 'var(--c-fg-subtle)' }}>{m.description}</span>
                       <Btn size="sm" variant="ghost">Add</Btn>
                     </div>
                   ))}
@@ -399,7 +467,22 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
               <div style={{ fontSize: 13, color: 'var(--c-fg-muted)', marginBottom: 24 }}>
                 <code style={{ fontFamily: "'IBM Plex Mono', monospace", color: 'var(--c-accent)' }}>{createdOwner}/{createdName}</code> is now live on the registry.
               </div>
-              <CodeBlock code={`buf push --tag v0.1.0`} lang="bash"/>
+              <div style={{ textAlign: 'left' }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--c-fg-muted)', marginBottom: 8 }}>
+                  buf.yaml{publishedIsPreview ? ' (preview, the server copy could not be read)' : ''}
+                </div>
+                <div data-testid="published-buf-yaml">
+                  <CodeBlock code={publishedYaml} lang="yaml" style={{ fontSize: 11 }}/>
+                </div>
+                {deps.length > 0 && (
+                  <div style={{ fontSize: 12, color: 'var(--c-fg-muted)', margin: '8px 0 12px' }}>
+                    Dependencies show on the module after a push that uses this file.
+                  </div>
+                )}
+              </div>
+              <div data-testid="published-commands">
+                <CodeBlock code={deps.length > 0 ? 'buf dep update\nbuf push --tag v0.1.0' : 'buf push --tag v0.1.0'} lang="bash"/>
+              </div>
               <div style={{ marginTop: 20, display: 'flex', gap: 10, justifyContent: 'center' }}>
                 <Btn variant="primary" onClick={() => onCreated(createdOwner, createdName)}>View Module</Btn>
                 <Btn onClick={onClose}>Close</Btn>

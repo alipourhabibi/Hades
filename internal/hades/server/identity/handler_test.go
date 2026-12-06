@@ -11,6 +11,7 @@ import (
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/config"
 	authorizationengine "github.com/alipourhabibi/Hades/internal/hades/authorization"
 	"github.com/alipourhabibi/Hades/internal/hades/cache"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
@@ -183,6 +184,43 @@ func TestCreateOrg_ReservedNameIsRefused(t *testing.T) {
 		_, err := f.h.CreateOrg(ctxFor(f.alice), connect.NewRequest(&identityv1.CreateOrgRequest{Name: name}))
 		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "name %q", name)
 	}
+}
+
+// A configured reserved name is refused for a normal user, with the built-in
+// message, and allowed for a superadmin. That is how the operator creates the
+// owners of well-known modules.
+func TestCreateOrg_ConfiguredReservedNameNeedsASuperadmin(t *testing.T) {
+	f := newFixture(t)
+	h := identity.NewHandler(&server.Dependencies{
+		Logger:             f.env.Logger,
+		UserDB:             f.env.DB.User(),
+		OrgDB:              f.env.DB.Org(),
+		ModuleDB:           f.env.DB.Module(),
+		Authorization:      f.authz,
+		UoW:                f.env.DB,
+		ReservedOwnerNames: config.OwnerNames{"bufbuild", "grpc"},
+		SuperAdmins:        []string{"bob"},
+	})
+
+	_, builtin := h.CreateOrg(ctxFor(f.alice), connect.NewRequest(&identityv1.CreateOrgRequest{Name: "go"}))
+	for _, name := range []string{"bufbuild", " GRPC "} {
+		_, err := h.CreateOrg(ctxFor(f.alice), connect.NewRequest(&identityv1.CreateOrgRequest{Name: name}))
+		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "name %q", name)
+		assert.Equal(t, builtin.Error(), err.Error(), "name %q", name)
+	}
+
+	// The superadmin list holds usernames, so an id must not match.
+	h2 := identity.NewHandler(&server.Dependencies{
+		Logger: f.env.Logger, UserDB: f.env.DB.User(), OrgDB: f.env.DB.Org(), ModuleDB: f.env.DB.Module(),
+		Authorization: f.authz, UoW: f.env.DB,
+		ReservedOwnerNames: config.OwnerNames{"bufbuild"}, SuperAdmins: []string{f.alice.Id},
+	})
+	_, err := h2.CreateOrg(ctxFor(f.alice), connect.NewRequest(&identityv1.CreateOrgRequest{Name: "bufbuild"}))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+
+	resp, err := h.CreateOrg(ctxFor(f.bob), connect.NewRequest(&identityv1.CreateOrgRequest{Name: "bufbuild"}))
+	require.NoError(t, err)
+	assert.Equal(t, "bufbuild", resp.Msg.GetOrg().GetUsername())
 }
 
 func TestCreateOrg_NameIsLowercasedLikeAUsername(t *testing.T) {

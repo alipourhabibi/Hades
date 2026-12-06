@@ -10,6 +10,13 @@ server:
   # 172.16.0.0/12; narrow it to Caddy's address if you pin one.
   trustedProxies:
     - "172.16.0.0/12"
+  # The owners of the well-known modules. Only a superadmin may create them,
+  # which is what development/seed-well-known.sh needs.
+  reservedOwnerNames:
+    - bufbuild
+    - googleapis
+    - grpc
+    - envoyproxy
   # Listener timeouts. There is deliberately no write timeout: the Go module
   # proxy streams SDK zips of unknown size.
   readHeaderTimeout: 15s

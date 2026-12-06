@@ -302,7 +302,7 @@ func (s *Server) generateOAuthUsername(ctx context.Context, pName, providerUID s
 		if attempt > 0 {
 			candidate = fmt.Sprintf("%s-%d", base, attempt)
 		}
-		if constants.ValidateOwnerName(candidate) != nil {
+		if constants.ValidateOwnerName(candidate) != nil || s.reservedOwners.Has(candidate) {
 			continue
 		}
 		_, err := s.userStorage.GetByUsername(ctx, candidate)

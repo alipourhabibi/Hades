@@ -60,7 +60,9 @@ function SearchContent() {
     setLoading(true); setError(null); setSearched(true);
     const trimmed = q.trim();
     Promise.all([
-      rpcFetch<{ modules: Module[] }>('/hades.api.registry.v1.ModuleService/ListModules', trimmed ? { owner: trimmed } : {}),
+      // The server matches part of "owner/name". It refuses more than 65
+      // characters, and no module name is that long.
+      rpcFetch<{ modules: Module[] }>('/hades.api.registry.v1.ModuleService/ListModules', trimmed ? { query: trimmed.slice(0, 65) } : {}),
       rpcFetch<{ users: UserResult[] }>('/hades.api.identity.v1.UserService/ListUsers', { query: trimmed }),
       rpcFetch<{ organizations: OrgResult[] }>('/hades.api.identity.v1.OrgService/ListOrganizations', { query: trimmed }),
     ])

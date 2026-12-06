@@ -27,6 +27,12 @@ server:
   # client IP is the proxy's, which makes per-IP rate limiting global and every
   # audit-log row record the same address.
   trustedProxies: []
+  # The owners of the well-known modules. Only a superadmin may create them.
+  reservedOwnerNames:
+    - bufbuild
+    - googleapis
+    - grpc
+    - envoyproxy
   readHeaderTimeout: 15s
   readTimeout: 5m
   idleTimeout: 120s

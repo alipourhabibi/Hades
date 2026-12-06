@@ -105,7 +105,9 @@ cd development
 ./init.sh
 ```
 
-This creates user `googleapis`, pushes the bundled googleapis protos, and writes credentials to `~/.netrc` so `buf` can authenticate.
+This creates user `googleapis`, pushes the bundled googleapis protos, and writes credentials to `~/.netrc` so `buf` can authenticate. The netrc entry is for `HADES_REGISTRY` (default `example.com`), the host the bundled `buf.yaml` files name.
+
+To get protovalidate and protoc-gen-validate as well, run `development/seed-well-known.sh`; see "Optional: seed the well-known modules" in `DEPLOYMENT.md`.
 
 Try it:
 

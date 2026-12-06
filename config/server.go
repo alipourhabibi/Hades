@@ -1,6 +1,24 @@
 package config
 
-import "time"
+import (
+	"strings"
+	"time"
+)
+
+// OwnerNames is a list of user or organisation names. Has compares them
+// lowercased and trimmed, the form every handler stores.
+type OwnerNames []string
+
+// Has reports whether name is in the list.
+func (n OwnerNames) Has(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for _, r := range n {
+		if strings.ToLower(strings.TrimSpace(r)) == name {
+			return true
+		}
+	}
+	return false
+}
 
 // Server holds the HTTP/gRPC listener configuration.
 type Server struct {
@@ -21,6 +39,14 @@ type Server struct {
 	// forged. Leave this empty unless Hades sits behind a reverse proxy you
 	// control: with no entries the transport peer address is always used.
 	TrustedProxies []string `json:"trustedProxies" yaml:"trustedProxies"`
+
+	// ReservedOwnerNames lists user and organisation names that nobody may
+	// take. Use it for names people trust, like the owners of well-known
+	// modules (bufbuild, googleapis), so nobody can publish a fake module
+	// under them. Register refuses these names. CreateOrg refuses them too,
+	// unless the caller is in opa.superAdmins, so an operator can still make
+	// the org. A name already taken stays with its holder. Empty by default.
+	ReservedOwnerNames OwnerNames `json:"reservedOwnerNames" yaml:"reservedOwnerNames"`
 
 	// ValidateResponses runs protovalidate over every outbound response and
 	// fails the call when a response breaks its own schema.

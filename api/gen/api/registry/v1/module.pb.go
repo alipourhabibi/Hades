@@ -591,7 +591,11 @@ type ListModulesRequest struct {
 	// Maximum number of modules to return. 0 uses the server default (50). Max 100.
 	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Opaque pagination cursor from a previous response. Empty returns the first page.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Search text. A module matches when "<owner>/<name>" contains it, ignoring
+	// case. "%" and "_" are plain characters. Empty means no filter. Combines
+	// with owner. The bound is an owner, a slash and a module name, 32 each.
+	Query         string `protobuf:"bytes,4,opt,name=query,proto3" json:"query,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -643,6 +647,13 @@ func (x *ListModulesRequest) GetPageSize() int32 {
 func (x *ListModulesRequest) GetPageToken() string {
 	if x != nil {
 		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListModulesRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
 	}
 	return ""
 }
@@ -983,12 +994,13 @@ const file_api_registry_v1_module_proto_rawDesc = "" +
 	"\x10breaking_enabled\x18\x06 \x01(\bH\x00R\x0fbreakingEnabled\x88\x01\x01B\x13\n" +
 	"\x11_breaking_enabled\"S\n" +
 	"\x1aCreateModuleByNameResponse\x125\n" +
-	"\x06module\x18\x01 \x01(\v2\x1d.hades.api.registry.v1.ModuleR\x06module\"f\n" +
+	"\x06module\x18\x01 \x01(\v2\x1d.hades.api.registry.v1.ModuleR\x06module\"\x85\x01\n" +
 	"\x12ListModulesRequest\x12\x14\n" +
 	"\x05owner\x18\x01 \x01(\tR\x05owner\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"v\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1d\n" +
+	"\x05query\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x18AR\x05query\"v\n" +
 	"\x13ListModulesResponse\x127\n" +
 	"\amodules\x18\x01 \x03(\v2\x1d.hades.api.registry.v1.ModuleR\amodules\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x81\x03\n" +

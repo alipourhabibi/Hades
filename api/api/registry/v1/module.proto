@@ -135,6 +135,10 @@ message ListModulesRequest {
   int32 page_size = 2;
   // Opaque pagination cursor from a previous response. Empty returns the first page.
   string page_token = 3;
+  // Search text. A module matches when "<owner>/<name>" contains it, ignoring
+  // case. "%" and "_" are plain characters. Empty means no filter. Combines
+  // with owner. The bound is an owner, a slash and a module name, 32 each.
+  string query = 4 [(buf.validate.field).string.max_len = 65];
 }
 
 // ListModulesResponse is the output for ModuleService.ListModules.

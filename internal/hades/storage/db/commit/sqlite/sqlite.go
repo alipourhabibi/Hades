@@ -130,6 +130,11 @@ WHERE c.id = ?`, id).Scan(
 		&cmt.Module.Url, &cmt.Module.DefaultLabelName,
 	)
 	if err != nil {
+		// The same sentinel as PostgreSQL. Callers test for it, and a push must
+		// not tell a missing commit from one it may not read.
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, commit.ErrNotFound
+		}
 		return nil, err
 	}
 	cmt.Digest.Value = commit.DecodeDigest(digestHex)

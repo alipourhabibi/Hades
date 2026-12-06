@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
@@ -123,7 +124,13 @@ func (h *Handler) checkUploadLimits(files []*registryv1.File) error {
 // Returns InvalidArgument for an unknown dependency. A dangling edge makes the
 // graph claim a dependency that cannot be downloaded, which is worse than a
 // refused push.
-func (h *Handler) loadDeps(ctx context.Context, depCommitIDs []string) ([]*registryv1.File, []string, error) {
+//
+// A dependency in a private module needs read access for user. Without the
+// check, a push that named a private commit id compiled against its files.
+// A hidden commit gets the same error as a missing one, so the push does not
+// tell whether it exists. Public modules are not checked: anyone may read
+// them, and a push-only token has no read scope.
+func (h *Handler) loadDeps(ctx context.Context, user *identityv1.User, depCommitIDs []string) ([]*registryv1.File, []string, error) {
 	var files []*registryv1.File
 	var digests []string
 	// A diamond puts the same commit in the list twice. Writing it twice is
@@ -144,6 +151,15 @@ func (h *Handler) loadDeps(ctx context.Context, depCommitIDs []string) ([]*regis
 			h.logger.Error("failed to read a dependency commit", "error", err,
 				"procedure", "Upload", "dep_commit_id", id)
 			return nil, nil, connerr.FromDB(err)
+		}
+		if cmt.GetModule().GetVisibility() != registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC {
+			if err := h.authz.CheckReadAccess(ctx, user, []*registryv1.Module{cmt.GetModule()}); err != nil {
+				switch connect.CodeOf(err) {
+				case connect.CodeNotFound, connect.CodePermissionDenied:
+					return nil, nil, connerr.InvalidArgument("dependency commit not found: " + id)
+				}
+				return nil, nil, err
+			}
 		}
 		if len(cmt.GetDigest().GetValue()) == 0 {
 			return nil, nil, connerr.InvalidArgument("dependency commit has no digest: " + id)
@@ -244,7 +260,7 @@ func (h *Handler) Upload(ctx context.Context, req *registryv1.UploadRequest) ([]
 
 	// Resolved once for the push, before anything is written, so a bad
 	// reference costs nothing and the checks below can compile the imports.
-	depFiles, depDigests, err := h.loadDeps(ctx, depCommitIDs)
+	depFiles, depDigests, err := h.loadDeps(ctx, user, depCommitIDs)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "resolve dependency commits")
@@ -860,7 +876,10 @@ func (h *Handler) prevDepFiles(ctx context.Context, prevCommitID string, depComm
 	if sameCommitIDs(prevIDs, depCommitIDs) {
 		return depFiles
 	}
-	files, _, err := h.loadDeps(ctx, prevIDs)
+	// The pusher must be able to read these too. If not, the fallback below
+	// uses this push's deps.
+	user, _ := ctx.Value(constants.ContextKeyUser).(*identityv1.User)
+	files, _, err := h.loadDeps(ctx, user, prevIDs)
 	if err != nil {
 		h.logger.Warn("failed to load the previous commit's dependencies, using this push's", "error", err,
 			"procedure", "Upload", "commit_id", prevCommitID)

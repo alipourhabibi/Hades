@@ -28,13 +28,16 @@ type fakeModuleStorage struct {
 	err     error
 	// created is the module the last Create call was given.
 	created *registrypbv1.Module
+	// lastQuery is the query ListVisibleModules last got.
+	lastQuery string
 }
 
 func (f *fakeModuleStorage) GetModulesByRefs(_ context.Context, _ ...*registrypbv1.ModuleRef) ([]*registrypbv1.Module, error) {
 	return f.modules, f.err
 }
 
-func (f *fakeModuleStorage) ListVisibleModules(_ context.Context, _, _, _ string, _, _ int) ([]*registrypbv1.Module, error) {
+func (f *fakeModuleStorage) ListVisibleModules(_ context.Context, _, query, _, _ string, _, _ int) ([]*registrypbv1.Module, error) {
+	f.lastQuery = query
 	return f.modules, f.err
 }
 
@@ -125,6 +128,16 @@ func TestGetModules_Success(t *testing.T) {
 	got, err := s.GetModules(ctxWithUser(testUser), []*registrypbv1.ModuleRef{{Owner: "alice", Module: "repo"}})
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
+}
+
+// Names are stored lowercase, so the query must reach storage lowercase and
+// trimmed, or "Proto" would find nothing.
+func TestListModules_QueryIsLowercased(t *testing.T) {
+	ms := &fakeModuleStorage{}
+	s := newGetModulesServer(ms, &fakeAuth{})
+	_, err := s.ListModules(context.Background(), connect.NewRequest(&registrypbv1.ListModulesRequest{Query: "  Bufbuild/Proto "}))
+	require.NoError(t, err)
+	assert.Equal(t, "bufbuild/proto", ms.lastQuery)
 }
 
 // breaking_enabled was a plain bool, so a client that left it out

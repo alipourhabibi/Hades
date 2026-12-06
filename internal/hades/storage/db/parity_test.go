@@ -523,15 +523,50 @@ func TestListVisibleModulesHonoursBindings(t *testing.T) {
 		require.NoError(t, bindings.Create(ctx, "carol", "reader", "alice/*"))
 		require.NoError(t, bindings.Create(ctx, "dave", "reader", "alice/private"))
 
-		carol, err := store.Module().ListVisibleModules(ctx, "", "carol", "", 50, 0)
+		carol, err := store.Module().ListVisibleModules(ctx, "", "", "carol", "", 50, 0)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"alice/public", "alice/private", "alice/other"}, moduleNames(carol),
 			"an owner/* binding shows every module of that owner and nothing else")
 
-		dave, err := store.Module().ListVisibleModules(ctx, "", "dave", "", 50, 0)
+		dave, err := store.Module().ListVisibleModules(ctx, "", "", "dave", "", 50, 0)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"alice/public", "alice/private"}, moduleNames(dave),
 			"an owner/module binding shows that one module, not its siblings or a same-named module of another owner")
+	})
+}
+
+// TestListVisibleModulesQuery checks the name search. "%" and "_" must be
+// plain characters, and a private module stays hidden from others.
+func TestListVisibleModulesQuery(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		private := registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		bob := mustUser(t, store, "bob", "bob@example.com")
+		mustModule(t, store, "foo_bar", alice.Id, moduleVisibilityPublic)
+		mustModule(t, store, "fooxbar", alice.Id, moduleVisibilityPublic)
+		mustModule(t, store, "proto-validate", bob.Id, moduleVisibilityPublic)
+		mustModule(t, store, "secret-foo", bob.Id, private)
+
+		list := func(owner, query, subject, subjectID string) []string {
+			t.Helper()
+			got, err := store.Module().ListVisibleModules(ctx, owner, query, subject, subjectID, 50, 0)
+			require.NoError(t, err)
+			return moduleNames(got)
+		}
+
+		assert.ElementsMatch(t, []string{"alice/foo_bar"}, list("", "foo_", "", ""),
+			"_ is a plain character, not any one character")
+		assert.Empty(t, list("", "%", "", ""), "% is a plain character, not a wildcard")
+		assert.ElementsMatch(t, []string{"alice/foo_bar", "alice/fooxbar"}, list("", "alice/", "", ""),
+			"the query matches the owner/name form")
+		assert.ElementsMatch(t, []string{"bob/proto-validate"}, list("", "valid", "", ""))
+		assert.Empty(t, list("alice", "valid", "", ""), "owner and query combine with AND")
+		assert.ElementsMatch(t, []string{"alice/foo_bar", "alice/fooxbar"}, list("", "foo", "alice", alice.Id),
+			"another owner's private module is hidden")
+		assert.ElementsMatch(t, []string{"alice/foo_bar", "alice/fooxbar", "bob/secret-foo"}, list("", "foo", "bob", bob.Id),
+			"the owner sees their own private module")
+		assert.Len(t, list("", "", "", ""), 3, "an empty query does not filter")
 	})
 }
 
@@ -607,6 +642,12 @@ func TestCommitNotFoundIsTheSameErrorOnBothBackends(t *testing.T) {
 		_, err = store.Commit().GetByHashPrefix(ctx, "aaaa0000")
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, commitNotFound()))
+
+		// A push checks its dependency ids with this. A missing id and a
+		// hidden one must give the same answer.
+		_, err = store.Commit().GetCommitById(ctx, uuid.New().String())
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, commitNotFound()), "GetCommitById: got %v", err)
 	})
 }
 

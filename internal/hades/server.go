@@ -200,6 +200,8 @@ func NewServer(ctx context.Context, c *config.Config) (*SchemaRegistryServer, er
 		TOTPConfig:          c.TOTP,
 		OAuthConfig:         c.OAuth,
 		RegistryHost:        c.Server.RegistryHost,
+		ReservedOwnerNames:  c.Server.ReservedOwnerNames,
+		SuperAdmins:         c.OPA.SuperAdmins,
 	}
 
 	ss.serverSet = &SchemaRegistryServerSet{

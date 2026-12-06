@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
+	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/buf/dto"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	dbuser "github.com/alipourhabibi/Hades/internal/hades/storage/db/user"
@@ -195,6 +196,15 @@ func TestGenerateOAuthUsername_IsAValidBufOwner(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, protovalidate.Validate(reply), "username %q", got)
 	}
+}
+
+// A generated name may still land on a name the operator reserved. It is
+// skipped like a taken one.
+func TestGenerateOAuthUsername_SkipsAConfiguredReservedName(t *testing.T) {
+	s := &Server{userStorage: takenUsers{taken: map[string]bool{}}, reservedOwners: config.OwnerNames{"github-7"}}
+	got, err := s.generateOAuthUsername(context.Background(), "github", "7")
+	require.NoError(t, err)
+	assert.Equal(t, "github-7-1", got)
 }
 
 func TestFetchGoogleProfile_RejectsEmptySubject(t *testing.T) {

@@ -3,6 +3,7 @@ package content_test
 import (
 	"context"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -392,6 +393,61 @@ func withUploadLimits(t *testing.T, s *stack, maxFiles int, maxBytes int64) *con
 // call sites reading as they did.
 func uploadReq(contents []*registryv1.UploadRequestContent) *registryv1.UploadRequest {
 	return &registryv1.UploadRequest{Contents: contents}
+}
+
+// A push names its dependencies by commit id. A commit of a private module the
+// pusher cannot read must look exactly like a commit that does not exist, and
+// its files must not be read. Before the check, the push compiled against them.
+func TestPushCannotDependOnAnUnreadablePrivateCommit(t *testing.T) {
+	s := newStack(t, false)
+	_, aliceCtx := s.user(t, "alice")
+	_, err := s.module.CreateModuleByName(aliceCtx, connect.NewRequest(&registryv1.CreateModuleByNameRequest{
+		Name:       "secret",
+		Visibility: registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE,
+	}))
+	require.NoError(t, err)
+	s.mustCreateModule(t, aliceCtx, "open")
+	push := func(ctx context.Context, owner, mod, pkg string, deps ...string) ([]*registryv1.Commit, error) {
+		req := uploadReq([]*registryv1.UploadRequestContent{{
+			ModuleRef: &registryv1.ModuleRef{Owner: owner, Module: mod},
+			Files:     []*registryv1.File{{Path: pkg + "/a.proto", Content: []byte(protoFile(pkg))}},
+		}})
+		req.DepCommitIds = deps
+		return s.upload.Upload(ctx, req)
+	}
+	secret, err := push(aliceCtx, "alice", "secret", "secret.v1")
+	require.NoError(t, err)
+	open, err := push(aliceCtx, "alice", "open", "open.v1")
+	require.NoError(t, err)
+
+	_, bobCtx := s.user(t, "bob")
+	s.mustCreateModule(t, bobCtx, "mine")
+
+	_, hiddenErr := push(bobCtx, "bob", "mine", "mine.v1", secret[0].Id)
+	require.Error(t, hiddenErr)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(hiddenErr))
+	assert.Contains(t, hiddenErr.Error(), "dependency commit not found")
+
+	missing := "0123456789abcdef0123456789abcdef"
+	_, missingErr := push(bobCtx, "bob", "mine", "mine.v1", missing)
+	assert.Equal(t, connect.CodeOf(missingErr), connect.CodeOf(hiddenErr),
+		"a hidden commit and a missing one give the same code")
+	assert.Equal(t,
+		strings.Replace(missingErr.Error(), missing, "ID", 1),
+		strings.Replace(hiddenErr.Error(), secret[0].Id, "ID", 1),
+		"and the same text")
+
+	// A public dependency needs no read scope. A token that may only push
+	// still uses one.
+	pushOnly := context.WithValue(bobCtx, constants.ContextKeyTokenScopes,
+		authorizationsvc.Scopes{Values: []string{"module:push"}})
+	_, err = push(pushOnly, "bob", "mine", "mine.v1", open[0].Id)
+	require.NoError(t, err, "a public dependency works without a read scope")
+
+	// The owner may depend on their own private module.
+	s.mustCreateModule(t, aliceCtx, "consumer")
+	_, err = push(aliceCtx, "alice", "consumer", "consumer.v1", secret[0].Id)
+	require.NoError(t, err)
 }
 
 // A module that has been created and never pushed to is readable over the buf

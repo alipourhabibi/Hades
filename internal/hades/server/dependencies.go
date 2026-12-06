@@ -76,6 +76,12 @@ type Dependencies struct {
 	TOTPConfig   config.TOTPConfig
 	OAuthConfig  config.OAuthConfig
 	RegistryHost string
+	// ReservedOwnerNames are names Register and CreateOrg refuse; see
+	// config.Server.ReservedOwnerNames.
+	ReservedOwnerNames config.OwnerNames
+	// SuperAdmins are the usernames in opa.superAdmins. They may still create
+	// an organisation with a reserved name.
+	SuperAdmins []string
 	// TrustedProxies gates whether forwarding headers are honoured when
 	// determining a caller IP address; see utils/clientip.
 	TrustedProxies clientip.TrustedProxies

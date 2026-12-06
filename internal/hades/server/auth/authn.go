@@ -76,6 +76,11 @@ func (s *Server) Register(ctx context.Context, in *connect.Request[v1.RegisterRe
 	if err := constants.ValidateOwnerName(username); err != nil {
 		return nil, connerr.InvalidArgument("user " + err.Error())
 	}
+	// The operator's list gets the same message as the built-in one, so a
+	// caller cannot tell which list refused the name.
+	if s.reservedOwners.Has(username) {
+		return nil, connerr.InvalidArgument("user name is reserved")
+	}
 	if emailAddr == "" {
 		return nil, connerr.InvalidArgument("email is required")
 	}

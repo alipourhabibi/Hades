@@ -50,6 +50,47 @@ That's it. Caddy automatically obtains a TLS certificate from Let's Encrypt on f
 | `redis` | Cache / rate limiting |
 | `migrator` | Runs DB migrations on startup, then exits |
 
+## Optional: seed the well-known modules
+
+A fresh registry has none of the modules people usually depend on, so
+`buf dep update` fails on `yourdomain.com/bufbuild/protovalidate`.
+`development/seed-well-known.sh` pushes three of them, at pinned commits, as
+public modules under orgs of the same names as on buf.build:
+
+| Module | Upstream |
+|---|---|
+| `googleapis/googleapis` | `buf.build/googleapis/googleapis` |
+| `bufbuild/protovalidate` | `buf.build/bufbuild/protovalidate` |
+| `envoyproxy/protoc-gen-validate` | `buf.build/envoyproxy/protoc-gen-validate` |
+
+`grpc/grpc` is not seeded yet: its files sit in directories that do not match
+their packages, every lint preset checks that, and a push always runs lint. Its
+owner name is still reserved.
+
+1. Keep the four org names in `server.reservedOwnerNames` (`config/prod.yaml`
+   lists them). Then nobody can register them and publish a fake module under a
+   trusted name. A name already taken stays with its holder, so do this before
+   you open sign-up.
+2. Only a user in `opa.superAdmins` may create a reserved org. Add your
+   username there for the seed run, and mint an API token for that account
+   with the scopes `module:*` and `org:*`.
+3. Run the script on a machine with `buf`, `grpcurl` and network to buf.build:
+
+```bash
+HADES_REGISTRY=yourdomain.com HADES_API_TOKEN=<token> \
+HADES_DOMAIN=yourdomain.com HADES_PORT=443 HADES_PLAINTEXT=false \
+  development/seed-well-known.sh
+```
+
+The files come from `buf export` on that machine. The Hades server never
+fetches anything. With no network, export the modules elsewhere into
+`<dir>/<owner>/<module>/` and set `SEED_SOURCE_DIR=<dir>`; the script then
+calls nothing but your registry. The token goes to buf only for your registry
+host (`BUF_TOKEN=<token>@<host>`), never to buf.build, and is never printed.
+
+All three upstreams are Apache-2.0. The script adds the licence text when an
+export leaves it out. Running it again is safe and makes no new commits.
+
 ## Optional: change credentials
 
 Default credentials are set in `docker-compose.yml` via environment variables. Override them with a `.env` file:
