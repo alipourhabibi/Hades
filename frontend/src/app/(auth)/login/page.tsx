@@ -3,7 +3,8 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuthStore } from '@/stores/authStore';
-import { rpcFetch } from '@/lib/rpc';
+import { client } from '@/lib/rpc';
+import { AuthenticationService } from '@/gen/api/auth/v1/auth_pb';
 import { formatError } from '@/lib/connectError';
 import Card from '@/components/ui/Card';
 import Input from '@/components/ui/Input';
@@ -31,7 +32,7 @@ export default function PageLogin() {
     if (!username || !password) { setError('Please fill in all fields.'); return; }
     setError(''); setLoading(true);
     try {
-      const data = await rpcFetch<{ token: string }>('/hades.api.auth.v1.AuthenticationService/Login', { username, password });
+      const data = await client(AuthenticationService).login({ username, password });
       if (!data.token) throw new Error('No token returned');
       await setAuth(data.token, username);
       router.push('/');

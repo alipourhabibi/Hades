@@ -1,50 +1,40 @@
 'use client';
 
+import type { DescService } from '@bufbuild/protobuf';
+import { Code, ConnectError, createClient, type Client, type Interceptor } from '@connectrpc/connect';
+import { createConnectTransport } from '@connectrpc/connect-web';
+
 import { clearToken, clearUsername, isSignedIn } from './auth';
 
-// rpcFetch posts to the Next proxy route, which attaches the session token from
-// the HttpOnly cookie. Nothing here reads the token: it is not readable, which
-// is the point.
-export async function rpcFetch<T>(path: string, body: unknown): Promise<T> {
-  const url = path.startsWith('/api/rpc/') ? path : `/api/rpc${path.startsWith('/') ? '' : '/'}${path}`;
-  let resp: Response;
+// signOutOnUnauthenticated ends a session the server no longer accepts.
+// It runs only when the browser thinks it is signed in, so a signed-out page
+// that calls a protected method gets the error and no redirect.
+const signOutOnUnauthenticated: Interceptor = (next) => async (req) => {
   try {
-    resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      credentials: 'same-origin',
-    });
-  } catch {
-    throw new Error('Backend unreachable. Is the server running?');
-  }
-
-  if (resp.status === 401 && isSignedIn()) {
-    await clearToken();
-    clearUsername();
-    window.location.href = '/login';
-    throw new Error('Session expired');
-  }
-
-  if (!resp.ok) {
-    const text = await resp.text();
-    try {
-      const json = JSON.parse(text);
-      if (json?.message) throw new Error(json.message);
-    } catch (e) {
-      if (!(e instanceof SyntaxError)) throw e;
+    return await next(req);
+  } catch (err) {
+    if (err instanceof ConnectError && err.code === Code.Unauthenticated && isSignedIn()) {
+      await clearToken();
+      clearUsername();
+      window.location.href = '/login';
     }
-    throw new Error(text || `Request failed: ${resp.status}`);
+    throw err;
   }
+};
 
-  const contentType = resp.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/json') && !contentType.includes('application/proto')) {
-    const text = await resp.text();
-    if (text.includes('<!DOCTYPE') || text.includes('<html')) {
-      throw new Error(`Backend unreachable - got HTML instead of JSON. Is the server running?`);
-    }
-    throw new Error(`Unexpected content-type: ${contentType}`);
-  }
+// The transport posts Connect JSON to the Next proxy route. The proxy adds the
+// session token from the HttpOnly cookie, so nothing here reads the token.
+const transport = createConnectTransport({
+  baseUrl: '/api/rpc',
+  interceptors: [signOutOnUnauthenticated],
+  fetch: (input, init) =>
+    fetch(input, { ...init, credentials: 'same-origin' }).catch((err: unknown) => {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      throw new ConnectError('Backend unreachable. Is the server running?', Code.Unavailable);
+    }),
+});
 
-  return resp.json() as Promise<T>;
+// client returns a typed client for one generated service.
+export function client<S extends DescService>(service: S): Client<S> {
+  return createClient(service, transport);
 }

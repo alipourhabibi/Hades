@@ -1,7 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { rpcFetch } from '@/lib/rpc';
+import { client } from '@/lib/rpc';
+import { formatError } from '@/lib/connectError';
+import { AuthenticationService } from '@/gen/api/auth/v1/auth_pb';
 
 export default function VerifyEmailPage() {
   const { token } = useParams<{ token: string }>();
@@ -11,14 +13,14 @@ export default function VerifyEmailPage() {
 
   useEffect(() => {
     if (!token) return;
-    rpcFetch('/hades.api.auth.v1.AuthenticationService/VerifyEmail', { token })
+    client(AuthenticationService).verifyEmail({ token })
       .then(() => {
         setStatus('success');
         setTimeout(() => router.push('/login'), 2500);
       })
-      .catch((e: Error) => {
+      .catch((e: unknown) => {
         setStatus('error');
-        setMessage(e.message);
+        setMessage(formatError(e));
       });
   }, [token]);
 

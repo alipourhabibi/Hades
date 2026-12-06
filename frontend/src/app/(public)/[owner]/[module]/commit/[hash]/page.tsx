@@ -7,11 +7,11 @@ import PageHeader from '@/components/ui/PageHeader';
 import Section from '@/components/ui/Section';
 import Divider from '@/components/ui/Divider';
 import { IconGitCommit, IconClock } from '@/components/icons';
-import { rpcFetch } from '@/lib/rpc';
+import { timestampDate } from '@bufbuild/protobuf/wkt';
+import { formatError } from '@/lib/connectError';
+import { client } from '@/lib/rpc';
+import { CommitService, type Commit, type FileDiff, type GetCommitDiffResponse } from '@/gen/api/registry/v1/commit_pb';
 
-interface Commit { id: string; commitHash: string; createTime?: string; ownerId?: string; moduleId?: string; fileCount?: number; additions?: number; deletions?: number; }
-interface FileDiff { fromPath: string; toPath: string; isNewFile: boolean; isDeletedFile: boolean; isRenamedFile: boolean; additions: number; deletions: number; patch: string; binary: boolean; tooLarge: boolean; }
-interface DiffResult { diffs: FileDiff[]; totalAdditions: number; totalDeletions: number; }
 
 function fileBadge(fd: FileDiff): { label: string; color: string } {
   if (fd.isNewFile) return { label: 'New', color: 'var(--c-success)' };
@@ -65,7 +65,7 @@ function CommitDetailContent() {
   const { owner = '', module: moduleName = '', hash = '' } = useParams<{ owner: string; module: string; hash: string }>();
   const router = useRouter();
   const [commit, setCommit] = useState<Commit | null>(null);
-  const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [diff, setDiff] = useState<GetCommitDiffResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [diffLoading, setDiffLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -74,18 +74,18 @@ function CommitDetailContent() {
   useEffect(() => {
     if (!hash) return;
     setLoading(true); setError(null);
-    rpcFetch<{ commit: Commit }>('/hades.api.registry.v1.CommitService/GetCommit', { commitHash: hash })
-      .then(res => setCommit(res.commit))
-      .catch(e => setError(e.message))
+    client(CommitService).getCommit({ commitHash: hash })
+      .then(res => setCommit(res.commit ?? null))
+      .catch(e => setError(formatError(e)))
       .finally(() => setLoading(false));
   }, [hash]);
 
   useEffect(() => {
     if (!hash) return;
     setDiffLoading(true); setDiffError(null);
-    rpcFetch<DiffResult>('/hades.api.registry.v1.CommitService/GetCommitDiff', { commitHash: hash })
+    client(CommitService).getCommitDiff({ commitHash: hash })
       .then(res => setDiff(res))
-      .catch(e => setDiffError(e.message))
+      .catch(e => setDiffError(formatError(e)))
       .finally(() => setDiffLoading(false));
   }, [hash]);
 
@@ -94,10 +94,10 @@ function CommitDetailContent() {
 
   const shortHash = commit.commitHash.slice(0, 8);
   const authorInitials = (commit.ownerId || owner || 'U').slice(0, 2).toUpperCase();
-  const formattedDate = commit.createTime ? new Date(commit.createTime).toLocaleString() : null;
-  const fileCount = diff?.diffs.length ?? commit.fileCount;
-  const totalAdditions = diff?.totalAdditions ?? commit.additions;
-  const totalDeletions = diff?.totalDeletions ?? commit.deletions;
+  const formattedDate = commit.createTime ? timestampDate(commit.createTime).toLocaleString() : null;
+  const fileCount = diff?.diffs.length;
+  const totalAdditions = diff?.totalAdditions;
+  const totalDeletions = diff?.totalDeletions;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>

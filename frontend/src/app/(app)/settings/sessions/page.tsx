@@ -7,9 +7,10 @@ import Btn from '@/components/ui/Button';
 import Badge from '@/components/ui/Badge';
 import { IconGlobe, IconClock, IconX, IconAlert, IconShield } from '@/components/icons';
 import { formatError } from '@/lib/connectError';
-import { rpcFetch } from '@/lib/rpc';
+import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt';
+import { client } from '@/lib/rpc';
+import { SessionService, type Session } from '@/gen/api/auth/v1/session_pb';
 
-interface Session { id: string; ipAddress?: string; userAgent?: string; lastActivityAt?: string; createdAt?: string; isCurrent?: boolean; }
 
 function deviceLabel(ua?: string): string {
   if (!ua) return 'Unknown device';
@@ -44,19 +45,17 @@ function deviceOS(ua?: string): string {
   return '';
 }
 
-function fmtActivity(ts?: string): string {
+function fmtActivity(ts?: Timestamp): string {
   if (!ts) return 'Unknown';
-  try {
-    const d = new Date(ts); const now = new Date(); const diffMs = now.getTime() - d.getTime();
-    const diffMin = Math.floor(diffMs / 60000);
-    if (diffMin < 2) return 'Active now';
-    if (diffMin < 60) return `${diffMin} minutes ago`;
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr} hour${diffHr !== 1 ? 's' : ''} ago`;
-    const diffDay = Math.floor(diffHr / 24);
-    if (diffDay < 7) return `${diffDay} day${diffDay !== 1 ? 's' : ''} ago`;
-    return d.toLocaleDateString();
-  } catch { return ts; }
+  const d = timestampDate(ts); const now = new Date(); const diffMs = now.getTime() - d.getTime();
+  const diffMin = Math.floor(diffMs / 60000);
+  if (diffMin < 2) return 'Active now';
+  if (diffMin < 60) return `${diffMin} minutes ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} hour${diffHr !== 1 ? 's' : ''} ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay} day${diffDay !== 1 ? 's' : ''} ago`;
+  return d.toLocaleDateString();
 }
 
 export default function PageSessions() {
@@ -67,8 +66,8 @@ export default function PageSessions() {
 
   const loadSessions = async () => {
     try {
-      const data = await rpcFetch<{ sessions: Session[] }>('/hades.api.auth.v1.SessionService/ListSessions', {});
-      setSessions(data.sessions || []);
+      const data = await client(SessionService).listSessions({});
+      setSessions(data.sessions);
     } catch (e) { setError(formatError(e)); } finally { setLoading(false); }
   };
 
@@ -76,12 +75,12 @@ export default function PageSessions() {
 
   const revoke = async (id: string) => {
     setRevoking(id);
-    try { await rpcFetch('/hades.api.auth.v1.SessionService/RevokeSession', { sessionId: id }); setSessions(s => s.filter(x => x.id !== id)); }
+    try { await client(SessionService).revokeSession({ sessionId: id }); setSessions(s => s.filter(x => x.id !== id)); }
     catch (e) { setError(formatError(e)); } finally { setRevoking(null); }
   };
 
   const revokeAll = async () => {
-    try { await rpcFetch('/hades.api.auth.v1.SessionService/RevokeAllOtherSessions', {}); await loadSessions(); }
+    try { await client(SessionService).revokeAllOtherSessions({}); await loadSessions(); }
     catch (e) { setError(formatError(e)); }
   };
 

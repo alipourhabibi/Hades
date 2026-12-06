@@ -8,16 +8,19 @@ import Input from '@/components/ui/Input';
 import Badge from '@/components/ui/Badge';
 import { IconKey, IconPlus, IconX, IconCheck, IconAlert } from '@/components/icons';
 import { formatError } from '@/lib/connectError';
-import { rpcFetch } from '@/lib/rpc';
+import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt';
+import { client } from '@/lib/rpc';
+import { APITokenService, APITokenStatus, type APIToken } from '@/gen/api/auth/v1/apitoken_pb';
 
-type APITokenStatus = 'API_TOKEN_STATUS_ACTIVE' | 'API_TOKEN_STATUS_REVOKED' | 'API_TOKEN_STATUS_EXPIRED' | 'API_TOKEN_STATUS_UNSPECIFIED';
-interface APIToken { id: string; name: string; prefix: string; scopes: string[]; last_used_at?: string; expires_at?: string; created_at?: string; status?: APITokenStatus; }
+function fmtDay(ts: Timestamp | undefined, none: string): string {
+  return ts ? timestampDate(ts).toLocaleDateString() : none;
+}
 
-function statusBadge(status?: APITokenStatus) {
+function statusBadge(status: APITokenStatus) {
   switch (status) {
-    case 'API_TOKEN_STATUS_ACTIVE':    return <Badge variant="green">Active</Badge>;
-    case 'API_TOKEN_STATUS_REVOKED':   return <Badge variant="red">Revoked</Badge>;
-    case 'API_TOKEN_STATUS_EXPIRED':   return <Badge variant="yellow">Expired</Badge>;
+    case APITokenStatus.API_TOKEN_STATUS_ACTIVE:  return <Badge variant="green">Active</Badge>;
+    case APITokenStatus.API_TOKEN_STATUS_REVOKED: return <Badge variant="red">Revoked</Badge>;
+    case APITokenStatus.API_TOKEN_STATUS_EXPIRED: return <Badge variant="yellow">Expired</Badge>;
     default:                           return <Badge variant="default">Unknown</Badge>;
   }
 }
@@ -35,8 +38,8 @@ export default function PageTokens() {
 
   const loadTokens = async () => {
     try {
-      const data = await rpcFetch<{ tokens: APIToken[] }>('/hades.api.auth.v1.APITokenService/ListAPITokens', {});
-      setTokens(data.tokens || []);
+      const data = await client(APITokenService).listAPITokens({});
+      setTokens(data.tokens);
     } catch (e) { setError(formatError(e)); } finally { setLoading(false); }
   };
 
@@ -47,7 +50,7 @@ export default function PageTokens() {
     setCreating(true);
     try {
       const scopes = newScopes ? newScopes.split(',').map(s => s.trim()).filter(Boolean) : [];
-      const data = await rpcFetch<{ id: string; token: string; prefix: string; created_at: string }>('/hades.api.auth.v1.APITokenService/CreateAPIToken', { name: newName, scopes });
+      const data = await client(APITokenService).createAPIToken({ name: newName, scopes });
       setNewTokenValue(data.token); setShowNew(false); setNewName(''); setNewScopes('');
       await loadTokens();
     } catch (e) { setError(formatError(e)); } finally { setCreating(false); }
@@ -56,7 +59,7 @@ export default function PageTokens() {
   const revokeToken = async (id: string) => {
     setRevoking(id);
     try {
-      await rpcFetch('/hades.api.auth.v1.APITokenService/RevokeAPIToken', { id });
+      await client(APITokenService).revokeAPIToken({ id });
       setTokens(t => t.filter(tok => tok.id !== id));
     } catch (e) { setError(formatError(e)); } finally { setRevoking(null); }
   };
@@ -110,10 +113,10 @@ export default function PageTokens() {
                     <td style={{ padding: '12px 16px' }}><code style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 12, color: 'var(--c-accent)', background: 'var(--c-accent-bg)', padding: '2px 8px', borderRadius: 4 }}>{tok.prefix}</code></td>
                     <td style={{ padding: '12px 16px' }}><div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>{(tok.scopes || []).map(s => <Badge key={s} variant="default">{s}</Badge>)}{(tok.scopes || []).length === 0 && <span style={{ fontSize: 12, color: 'var(--c-fg-subtle)' }}>full access</span>}</div></td>
 
-
-                    <td style={{ padding: '12px 16px', fontSize: 12, color: 'var(--c-fg-subtle)' }}>{tok.expires_at ? new Date(tok.expires_at).toLocaleDateString() : 'Never'}</td>
+                    <td style={{ padding: '12px 16px', fontSize: 12, color: 'var(--c-fg-subtle)' }}>{fmtDay(tok.lastUsedAt, 'Never')}</td>
+                    <td style={{ padding: '12px 16px', fontSize: 12, color: 'var(--c-fg-subtle)' }}>{fmtDay(tok.expiresAt, 'Never')}</td>
                     <td style={{ padding: '12px 16px' }}>{statusBadge(tok.status)}</td>
-                    <td style={{ padding: '12px 16px' }}>{tok.status !== 'API_TOKEN_STATUS_REVOKED' && <Btn size="sm" variant="danger" onClick={() => revokeToken(tok.id)} disabled={revoking === tok.id}>{revoking === tok.id ? '…' : 'Revoke'}</Btn>}</td>
+                    <td style={{ padding: '12px 16px' }}>{tok.status !== APITokenStatus.API_TOKEN_STATUS_REVOKED && <Btn size="sm" variant="danger" onClick={() => revokeToken(tok.id)} disabled={revoking === tok.id}>{revoking === tok.id ? '…' : 'Revoke'}</Btn>}</td>
                   </tr>
                 ))}
               </tbody>
