@@ -132,7 +132,7 @@ func TestPushCreatesCommitFilesAndJobs(t *testing.T) {
 	require.Len(t, commits, 1)
 
 	// The file is really in the repository, at the path it was pushed to.
-	content, size, err := s.env.Git.GetFile(ctx, "alice/mymod", commits[0].CommitHash, "foo/v1/a.proto")
+	content, size, err := s.env.Git.GetFile(ctx, "alice/mymod", commits[0].CommitHash, "foo/v1/a.proto", 0)
 	require.NoError(t, err)
 	assert.Equal(t, protoFile("foo.v1"), string(content))
 	assert.Equal(t, int64(len(protoFile("foo.v1"))), size)
@@ -209,10 +209,10 @@ func TestPushReplacesModuleContents(t *testing.T) {
 	}}))
 	require.NoError(t, err)
 
-	_, _, err = s.env.Git.GetFile(ctx, "alice/mymod", second[0].CommitHash, "foo/v1/b.proto")
+	_, _, err = s.env.Git.GetFile(ctx, "alice/mymod", second[0].CommitHash, "foo/v1/b.proto", 0)
 	assert.NoError(t, err, "the pushed file must be present")
 
-	_, _, err = s.env.Git.GetFile(ctx, "alice/mymod", second[0].CommitHash, "foo/v1/a.proto")
+	_, _, err = s.env.Git.GetFile(ctx, "alice/mymod", second[0].CommitHash, "foo/v1/a.proto", 0)
 	assert.ErrorIs(t, err, gitstorage.ErrNotFound,
 		"a file the push omitted must be absent from the new commit")
 }

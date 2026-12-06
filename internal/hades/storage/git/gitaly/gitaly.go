@@ -122,15 +122,33 @@ func (g *GitalyStorage) RollbackCommit(ctx context.Context, repoPath, branch, cu
 	return g.op.RollbackCommit(ctx, &registryv1.Module{Name: repoPath, DefaultBranch: branch}, currentHead, previousHead)
 }
 
-func (g *GitalyStorage) GetFile(ctx context.Context, repoPath, ref, filePath string) ([]byte, int64, error) {
-	content, size, err := g.treeSvc.GetFileContent(ctx, repoPath, ref, filePath)
+func (g *GitalyStorage) GetFile(ctx context.Context, repoPath, ref, filePath string, maxSize int64) ([]byte, int64, error) {
+	content, size, err := g.treeSvc.GetFileContent(ctx, repoPath, ref, filePath, maxSize)
 	if err != nil {
+		// Gitaly refuses an object over max_size with FailedPrecondition.
+		if maxSize > 0 && grpcCode(err) == codes.FailedPrecondition {
+			return nil, 0, fmt.Errorf("%w: %w", git.ErrTooLarge, err)
+		}
 		if isTreeNotFound(err) {
 			return nil, 0, notFound(err)
 		}
 		return nil, 0, err
 	}
 	return content, size, nil
+}
+
+func (g *GitalyStorage) ReadFiles(ctx context.Context, repoPath, ref string, paths []string, fn func(path string, content []byte) error) error {
+	// An error from fn is the caller's. It goes back as it is, never read as
+	// a gRPC not-found.
+	var fnErr error
+	err := g.treeSvc.ReadFiles(ctx, repoPath, ref, paths, func(p string, c []byte) error {
+		fnErr = fn(p, c)
+		return fnErr
+	})
+	if err != nil && fnErr == nil && isTreeNotFound(err) {
+		return notFound(err)
+	}
+	return err
 }
 
 // isNotFound reports whether err means the requested path or revision is not in
@@ -142,7 +160,8 @@ func isNotFound(err error) bool {
 	return grpcCode(err) == codes.NotFound
 }
 
-// isTreeNotFound is isNotFound for the tree calls, GetFile and GetTreeEntries.
+// isTreeNotFound is isNotFound for the tree calls: GetFile, ReadFiles and
+// GetTreeEntries.
 // Gitaly answers a missing path or revision with InvalidArgument. gogit says
 // not found, so we do too. A bad gitaly config also gives InvalidArgument and
 // reads as not found here, but every other call still fails loudly.
@@ -174,8 +193,17 @@ func grpcCode(err error) codes.Code {
 //
 // ref is honoured. It used to be accepted and ignored, so a caller asking for a
 // specific commit was silently answered from the default branch.
-func (g *GitalyStorage) ListFiles(ctx context.Context, repoPath, ref string) ([]string, error) {
-	return g.commitSvc.ListFilesAtRef(ctx, repoPath, ref)
+func (g *GitalyStorage) ListFiles(ctx context.Context, repoPath, ref, dir string) ([]string, error) {
+	if dir == "" {
+		return g.commitSvc.ListFilesAtRef(ctx, repoPath, ref)
+	}
+	// One directory, not the whole repository. The shared artifact repo holds
+	// every SDK ever stored, and a Go proxy zip needs only one.
+	paths, err := g.treeSvc.ListFilesUnder(ctx, repoPath, ref, dir)
+	if err != nil && isTreeNotFound(err) {
+		return nil, notFound(err)
+	}
+	return paths, err
 }
 
 func (g *GitalyStorage) ListBlobs(ctx context.Context, repoPath, commitHash string) ([]*git.File, error) {

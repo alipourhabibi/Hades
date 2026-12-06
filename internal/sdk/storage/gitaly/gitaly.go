@@ -138,7 +138,7 @@ func (g *GitalyArtifactStorage) commit(ctx context.Context, keyPrefix string, fi
 	if err != nil {
 		return err
 	}
-	keys, err := g.pathsAt(ctx, head)
+	keys, err := g.pathsAt(ctx, head, keyPrefix)
 	if err != nil {
 		return err
 	}
@@ -182,13 +182,18 @@ func (g *GitalyArtifactStorage) head(ctx context.Context) (string, error) {
 	return commits[0].SHA, nil
 }
 
-// pathsAt lists every file path at the commit head, without the content.
-// An empty head means no files.
-func (g *GitalyArtifactStorage) pathsAt(ctx context.Context, head string) ([]string, error) {
+// pathsAt lists the file paths under keyPrefix at the commit head, as paths
+// from the repository root, without the content. An empty head, or a prefix
+// with nothing stored, means no files. It lists only that directory: the repo
+// holds every SDK ever stored.
+func (g *GitalyArtifactStorage) pathsAt(ctx context.Context, head, keyPrefix string) ([]string, error) {
 	if head == "" {
 		return nil, nil
 	}
-	keys, err := g.git.ListFiles(ctx, artifactRepo, head)
+	keys, err := g.git.ListFiles(ctx, artifactRepo, head, keyPrefix)
+	if errors.Is(err, gitstorage.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("gitaly artifact: list paths: %w", err)
 	}
@@ -211,30 +216,73 @@ func underPrefix(p, keyPrefix string) (string, bool) {
 
 // Download retrieves all files stored under keyPrefix from the artifact repository.
 //
-// It reads only the files under key, one at a time at one head. Reading the
-// whole repo and then filtering read every SDK ever stored.
+// It reads only the files under key, at one head, in one batch read. Reading
+// the whole repo and then filtering read every SDK ever stored.
 func (g *GitalyArtifactStorage) Download(ctx context.Context, key string) ([]*sdkstorage.File, error) {
 	head, err := g.head(ctx)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := g.pathsAt(ctx, head)
+	keys, err := g.pathsAt(ctx, head, key)
 	if err != nil {
 		return nil, err
 	}
-	var files []*sdkstorage.File
+	var rels []string
 	for _, p := range keys {
-		rel, ok := underPrefix(p, key)
-		if !ok {
-			continue
+		if rel, ok := underPrefix(p, key); ok {
+			rels = append(rels, rel)
 		}
-		content, _, err := g.git.GetFile(ctx, artifactRepo, head, p)
-		if err != nil {
-			return nil, fmt.Errorf("gitaly artifact: read %s: %w", p, err)
-		}
+	}
+	var files []*sdkstorage.File
+	err = g.readAt(ctx, head, key, rels, func(rel string, content []byte) error {
 		files = append(files, &sdkstorage.File{Path: rel, Content: content})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return files, nil
+}
+
+// ReadFiles reads keyPrefix/rel for each rel in one batch read at the branch
+// head. The Go module proxy uses it to build a zip.
+func (g *GitalyArtifactStorage) ReadFiles(ctx context.Context, keyPrefix string, rels []string, fn func(rel string, content []byte) error) error {
+	head, err := g.head(ctx)
+	if err != nil {
+		return err
+	}
+	if head == "" {
+		if len(rels) == 0 {
+			return nil
+		}
+		return fmt.Errorf("gitaly artifact %s: %w", keyPrefix, sdkstorage.ErrNotFound)
+	}
+	return g.readAt(ctx, head, keyPrefix, rels, fn)
+}
+
+func (g *GitalyArtifactStorage) readAt(ctx context.Context, head, keyPrefix string, rels []string, fn func(rel string, content []byte) error) error {
+	if len(rels) == 0 {
+		return nil
+	}
+	full := make([]string, len(rels))
+	byFull := make(map[string]string, len(rels))
+	for i, r := range rels {
+		full[i] = r
+		if keyPrefix != "" {
+			full[i] = keyPrefix + "/" + r
+		}
+		byFull[full[i]] = r
+	}
+	err := g.git.ReadFiles(ctx, artifactRepo, head, full, func(p string, content []byte) error {
+		return fn(byFull[p], content)
+	})
+	if errors.Is(err, gitstorage.ErrNotFound) {
+		return fmt.Errorf("gitaly artifact %s: %w", keyPrefix, sdkstorage.ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("gitaly artifact: read %s: %w", keyPrefix, err)
+	}
+	return nil
 }
 
 // ListFiles returns the relative paths of every blob under keyPrefix.
@@ -245,7 +293,7 @@ func (g *GitalyArtifactStorage) ListFiles(ctx context.Context, keyPrefix string)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := g.pathsAt(ctx, head)
+	keys, err := g.pathsAt(ctx, head, keyPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +308,7 @@ func (g *GitalyArtifactStorage) ListFiles(ctx context.Context, keyPrefix string)
 
 // GetFile fetches a single artifact blob by its exact key path.
 func (g *GitalyArtifactStorage) GetFile(ctx context.Context, key string) (io.ReadCloser, int64, error) {
-	content, size, err := g.git.GetFile(ctx, artifactRepo, artifactBranch, key)
+	content, size, err := g.git.GetFile(ctx, artifactRepo, artifactBranch, key, 0)
 	if err != nil {
 		// The interface sentinel, so the Go module proxy classifies a missing
 		// artifact the same way on every backend.
@@ -272,4 +320,7 @@ func (g *GitalyArtifactStorage) GetFile(ctx context.Context, key string) (io.Rea
 	return io.NopCloser(bytes.NewReader(content)), size, nil
 }
 
-var _ sdkstorage.Backend = (*GitalyArtifactStorage)(nil)
+var (
+	_ sdkstorage.Backend    = (*GitalyArtifactStorage)(nil)
+	_ sdkstorage.FileReader = (*GitalyArtifactStorage)(nil)
+)

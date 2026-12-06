@@ -161,7 +161,7 @@ func TestCreateModuleByName_BreakingEnabledDefault(t *testing.T) {
 			require.NotNil(t, ms.created)
 			assert.Equal(t, tc.want, ms.created.BreakingEnabled, "value stored")
 
-			bufYAML, _, err := gitStore.GetFile(context.Background(), "alice/petapis", "main", "buf.yaml")
+			bufYAML, _, err := gitStore.GetFile(context.Background(), "alice/petapis", "main", "buf.yaml", 0)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, strings.Contains(string(bufYAML), "breaking:"), "buf.yaml:\n%s", bufYAML)
 		})

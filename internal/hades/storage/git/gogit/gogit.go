@@ -20,6 +20,13 @@ import (
 type GoGitStorage struct {
 	// Root is the directory under which all bare repositories are stored.
 	Root string
+
+	// objects is one object cache for every repo and every call. A cache per
+	// call meant each read re-read and inflated the commit, trees and blob.
+	// Sharing it is safe: go-git checks that this repo holds an object before
+	// it reads the cache, and objects never change. It stays in memory for
+	// the life of the process, so it is smaller than go-git's 96 MiB default.
+	objects cache.Object
 }
 
 // New creates a GoGitStorage that stores repos under root.
@@ -32,7 +39,7 @@ func New(root string) *GoGitStorage {
 	if root == "" {
 		root = "./_data/repos"
 	}
-	return &GoGitStorage{Root: root}
+	return &GoGitStorage{Root: root, objects: cache.NewObjectLRU(32 * cache.MiByte)}
 }
 
 // Close satisfies git.Storage. The go-git backend holds no long-lived handles:
@@ -77,13 +84,19 @@ func (g *GoGitStorage) RepositoryExists(_ context.Context, repoPath string) (boo
 	return true, nil
 }
 
+// largeObject is the size above which go-git reads an object lazily.
+const largeObject = 1 << 20
+
 func (g *GoGitStorage) openRepo(repoPath string) (*gogit.Repository, error) {
 	path, err := g.repoPath(repoPath)
 	if err != nil {
 		return nil, err
 	}
 	fs := osfs.New(path)
-	s := filesystem.NewStorage(fs, cache.NewObjectLRUDefault())
+	// An object over largeObject is read from disk when it is used, not
+	// inflated into memory on lookup, and it stays out of the shared cache.
+	// This is what lets GetFile refuse a big file before reading it.
+	s := filesystem.NewStorageWithOptions(fs, g.objects, filesystem.Options{LargeObjectThreshold: largeObject})
 	repo, err := gogit.Open(s, nil)
 	if err != nil {
 		return nil, fmt.Errorf("gogit: open %s: %w", path, err)

@@ -49,3 +49,11 @@ type Backend interface {
 	// Returns (nil, 0, ErrNotFound) when the key does not exist.
 	GetFile(ctx context.Context, key string) (io.ReadCloser, int64, error)
 }
+
+// FileReader is an optional fast path for a Backend that can read many keys
+// in one call. Callers check for it and fall back to GetFile per key.
+type FileReader interface {
+	// ReadFiles reads keyPrefix/rel for each rel and calls fn once per rel,
+	// in order. A missing key is ErrNotFound. An error from fn stops the read.
+	ReadFiles(ctx context.Context, keyPrefix string, rels []string, fn func(rel string, content []byte) error) error
+}

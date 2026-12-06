@@ -157,7 +157,7 @@ func (e *Env) Commit(t *testing.T, module *registryv1.Module, author *identityv1
 	if commits, err := e.Git.ListCommits(ctx, moduledb.FullName(module), module.DefaultBranch, 1); err == nil && len(commits) > 0 {
 		expectedHead = commits[0].SHA
 	}
-	existing, _ := e.Git.ListFiles(ctx, moduledb.FullName(module), module.DefaultBranch)
+	existing, _ := e.Git.ListFiles(ctx, moduledb.FullName(module), module.DefaultBranch, "")
 
 	hash, err := e.Git.PutFiles(ctx, gitstorage.PutFilesRequest{
 		RepoPath:      moduledb.FullName(module),

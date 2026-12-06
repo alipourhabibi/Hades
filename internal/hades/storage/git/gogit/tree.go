@@ -2,6 +2,8 @@ package gogit
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -9,7 +11,41 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-func (g *GoGitStorage) GetFile(_ context.Context, repoPath, ref, filePath string) ([]byte, int64, error) {
+// ReadFiles opens the repo and resolves ref once, then reads each path.
+func (g *GoGitStorage) ReadFiles(_ context.Context, repoPath, ref string, paths []string, fn func(path string, content []byte) error) error {
+	repo, err := g.openRepo(repoPath)
+	if err != nil {
+		return err
+	}
+	h, err := repo.ResolveRevision(plumbing.Revision(ref))
+	if err != nil {
+		return git.ErrNotFound
+	}
+	commit, err := repo.CommitObject(*h)
+	if err != nil {
+		return git.ErrNotFound
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		f, err := tree.File(p)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p, git.ErrNotFound)
+		}
+		content, err := f.Contents()
+		if err != nil {
+			return err
+		}
+		if err := fn(p, []byte(content)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *GoGitStorage) GetFile(_ context.Context, repoPath, ref, filePath string, maxSize int64) ([]byte, int64, error) {
 	repo, err := g.openRepo(repoPath)
 	if err != nil {
 		return nil, 0, err
@@ -30,6 +66,11 @@ func (g *GoGitStorage) GetFile(_ context.Context, repoPath, ref, filePath string
 	if err != nil {
 		return nil, 0, git.ErrNotFound
 	}
+	// The size comes from the object header. A blob over largeObject is not
+	// inflated until Contents, so a refused file is never read into memory.
+	if maxSize > 0 && f.Size > maxSize {
+		return nil, 0, git.ErrTooLarge
+	}
 	// f.Contents materialises the file as a string and the conversion below
 	// copies it again. Both copies are unavoidable while git.Storage.GetFile
 	// returns []byte rather than a reader; see REVIEW.md R4.4.
@@ -40,7 +81,7 @@ func (g *GoGitStorage) GetFile(_ context.Context, repoPath, ref, filePath string
 	return []byte(content), int64(len(content)), nil
 }
 
-func (g *GoGitStorage) ListFiles(_ context.Context, repoPath, ref string) ([]string, error) {
+func (g *GoGitStorage) ListFiles(_ context.Context, repoPath, ref, dir string) ([]string, error) {
 	repo, err := g.openRepo(repoPath)
 	if err != nil {
 		return nil, err
@@ -57,11 +98,19 @@ func (g *GoGitStorage) ListFiles(_ context.Context, repoPath, ref string) ([]str
 	if err != nil {
 		return nil, err
 	}
+	prefix := ""
+	if dir != "" {
+		sub, err := tree.Tree(dir)
+		if err != nil {
+			return nil, git.ErrNotFound
+		}
+		tree, prefix = sub, strings.Trim(dir, "/")+"/"
+	}
 	var paths []string
 	// The iteration error is returned. Discarding it silently truncated the
 	// listing, so a read failure part-way through looked like a small module.
 	if err := tree.Files().ForEach(func(f *object.File) error {
-		paths = append(paths, f.Name)
+		paths = append(paths, prefix+f.Name)
 		return nil
 	}); err != nil {
 		return nil, err

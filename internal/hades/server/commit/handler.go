@@ -276,8 +276,13 @@ func (h *Handler) GetFileContent(ctx context.Context, req *connect.Request[regis
 	if err != nil {
 		return nil, err
 	}
-	content, size, err := h.gitStorage.GetFile(ctx, repoPath, ref, req.Msg.Path)
+	content, size, err := h.gitStorage.GetFile(ctx, repoPath, ref, req.Msg.Path, maxFileContentBytes)
 	if err != nil {
+		// The backend refused before reading the file into memory.
+		if errors.Is(err, gitstorage.ErrTooLarge) {
+			return nil, connerr.ResourceExhausted(fmt.Sprintf(
+				"file is larger than the %d byte limit for this endpoint", maxFileContentBytes))
+		}
 		// A missing path and a git backend that is down are different answers.
 		// Mapping every error to NotFound, which is what this did, reported an
 		// outage as a missing file; ListModuleFiles twenty lines above already
@@ -289,9 +294,8 @@ func (h *Handler) GetFileContent(ctx context.Context, req *connect.Request[regis
 		return nil, connerr.InternalCause("failed to read the file", err)
 	}
 
-	// The whole file is returned in one message. git.Storage.GetFile returns
-	// []byte rather than a reader, so a streaming path is not expressible here;
-	// the size cap on the response is the bound until that signature changes.
+	// The backend already refused anything bigger. This stays for a backend
+	// that cannot check the size first.
 	if size > maxFileContentBytes {
 		return nil, connerr.ResourceExhausted(fmt.Sprintf(
 			"file is %d bytes, larger than the %d byte limit for this endpoint", size, maxFileContentBytes))
