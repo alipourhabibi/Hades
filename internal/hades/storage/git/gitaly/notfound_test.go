@@ -105,32 +105,6 @@ func TestListBlobsError(t *testing.T) {
 	})
 }
 
-// fakeTree answers GetTreeEntries with fixed entries and records the repo.
-type fakeTree struct {
-	pb.CommitServiceClient
-	entries []*pb.TreeEntry
-	repo    string
-}
-
-func (f *fakeTree) GetTreeEntries(_ context.Context, in *pb.GetTreeEntriesRequest, _ ...grpc.CallOption) (pb.CommitService_GetTreeEntriesClient, error) {
-	f.repo = in.GetRepository().GetRelativePath()
-	return &fakeTreeStream{msgs: []*pb.GetTreeEntriesResponse{{Entries: f.entries}}}, nil
-}
-
-type fakeTreeStream struct {
-	grpc.ClientStream
-	msgs []*pb.GetTreeEntriesResponse
-}
-
-func (s *fakeTreeStream) Recv() (*pb.GetTreeEntriesResponse, error) {
-	if len(s.msgs) == 0 {
-		return nil, io.EOF
-	}
-	m := s.msgs[0]
-	s.msgs = s.msgs[1:]
-	return m, nil
-}
-
 // fakeTreeErr fails every tree call with err.
 type fakeTreeErr struct {
 	pb.CommitServiceClient
