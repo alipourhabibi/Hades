@@ -64,7 +64,7 @@ func ValidateRepoPath(repoPath string) error {
 // reads its files, merges, and writes. Without a compare-and-swap on the ref,
 // two overlapping pushes each compute a tree from the same parent and the
 // second silently discards the first, with both calls returning success and a
-// valid database row for each. See docs2/adr/007.
+// valid database row for each. See docs/adr/007.
 var ErrRefMoved = errors.New("git: branch moved since it was read")
 
 // ErrTooLarge is returned by GetFile when the file is bigger than the

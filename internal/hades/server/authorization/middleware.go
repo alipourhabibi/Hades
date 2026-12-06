@@ -282,7 +282,7 @@ const (
 // degrading one endpoint. The tradeoff is defensible here and not there
 // because the secret it guards is a 256-bit token rather than a password or a
 // six-digit code: this limit exists to bound work, not to bound guessing.
-// See internal/hades/server/auth/ratelimit.go and docs2/adr/010.
+// See internal/hades/server/auth/ratelimit.go and docs/adr/010.
 func (s *Server) limitBearerAttempts(ctx context.Context, peer, procedure string) error {
 	if s.cache == nil {
 		return nil

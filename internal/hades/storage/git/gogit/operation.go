@@ -23,7 +23,7 @@ import (
 // It sits above the compare-and-swap, not instead of it. The CAS is the
 // authority and is what makes concurrent writers correct; the lock only means
 // that the common case of two pushes to the same module waits rather than one
-// of them failing and having to be retried. See docs2/adr/007.
+// of them failing and having to be retried. See docs/adr/007.
 var repoLocks sync.Map // repoPath -> *sync.Mutex
 
 func lockRepo(repoPath string) func() {
