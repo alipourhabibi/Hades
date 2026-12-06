@@ -13,8 +13,8 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/buf/dto"
 	"github.com/alipourhabibi/Hades/internal/hades/server"
+	"github.com/alipourhabibi/Hades/internal/hades/server/buf/bufref"
 	"github.com/alipourhabibi/Hades/internal/hades/server/content"
-	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
 	"github.com/alipourhabibi/Hades/utils/connerr"
 	"github.com/alipourhabibi/Hades/utils/log"
 )
@@ -23,24 +23,19 @@ type downloadProvider interface {
 	Download(ctx context.Context, commitIDs []string, moduleRefs []*registryv1.ModuleRef) ([]*registryv1.DownloadResponseContent, error)
 }
 
-// resourceResolver resolves a resource UUID to its type.
-type resourceResolver interface {
-	ResolveType(ctx context.Context, id string) (resource.ResourceType, error)
-}
-
 type Server struct {
 	modulev1connect.UnimplementedDownloadServiceHandler
 
-	handler  downloadProvider
-	resolver resourceResolver
-	logger   *log.LoggerWrapper
+	handler downloadProvider
+	refs    *bufref.Resolver
+	logger  *log.LoggerWrapper
 }
 
 func NewServer(deps *server.Dependencies) *Server {
 	return &Server{
-		logger:   deps.Logger,
-		handler:  content.NewHandler(deps),
-		resolver: deps.ResourceDB,
+		logger:  deps.Logger,
+		handler: content.NewHandler(deps),
+		refs:    bufref.NewFromDeps(deps),
 	}
 }
 
@@ -49,31 +44,14 @@ func (s *Server) Download(ctx context.Context, req *connect.Request[modulev1.Dow
 	var moduleRefs []*registryv1.ModuleRef
 
 	for _, v := range req.Msg.Values {
-		r := v.GetResourceRef()
-		if r.GetId() != "" {
-			rt, err := s.resolver.ResolveType(ctx, r.GetId())
-			if err != nil {
-				// Translated rather than returned raw. The error interceptor
-				// flattens anything that is not already a connect error to
-				// Internal, so an unregistered id surfaced as a 500 and a
-				// database failure surfaced as whatever the driver produced.
-				return nil, connerr.FromDB(err)
-			}
-			switch rt {
-			case resource.ResourceTypeCommit:
-				commitIDs = append(commitIDs, r.GetId())
-			case resource.ResourceTypeModule:
-				moduleRefs = append(moduleRefs, &registryv1.ModuleRef{Id: r.GetId()})
-			case resource.ResourceTypeLabel:
-				return nil, connerr.Unimplemented("label refs are not yet supported in Download")
-			default:
-				return nil, connerr.Unimplemented("unknown resource type for id: " + r.GetId())
-			}
+		t, err := s.refs.Resolve(ctx, v.GetResourceRef())
+		if err != nil {
+			return nil, err
+		}
+		if t.CommitID != "" {
+			commitIDs = append(commitIDs, t.CommitID)
 		} else {
-			moduleRefs = append(moduleRefs, &registryv1.ModuleRef{
-				Owner:  r.GetName().GetOwner(),
-				Module: r.GetName().GetModule(),
-			})
+			moduleRefs = append(moduleRefs, t.Module)
 		}
 	}
 

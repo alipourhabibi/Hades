@@ -56,10 +56,15 @@ message CreateOrgRequest {
   // reserved route names: an org name is the first path segment of every module
   // it owns.
   string name = 1 [(buf.validate.field).string.min_len = 1];
-  // Optional human-readable description.
-  string description = 2;
-  // Optional URL associated with the organization.
-  string url = 3;
+  // Optional human-readable description. At most 350 characters, the limit
+  // buf puts on an owner description.
+  string description = 2 [(buf.validate.field).string.max_len = 350];
+  // Optional URL associated with the organization. When set, an absolute URI,
+  // as buf requires of an owner url.
+  string url = 3 [
+    (buf.validate.field).string.uri = true,
+    (buf.validate.field).ignore = IGNORE_IF_UNPOPULATED
+  ];
 }
 
 // CreateOrgResponse carries the newly created organization record.
@@ -72,10 +77,15 @@ message UpdateOrgRequest {
   // Username of the organization to update.
   string org_name = 1 [(buf.validate.field).string.min_len = 1];
   // New description. Both fields are written on every call, so passing an empty
-  // string clears the stored value rather than leaving it unchanged.
-  string description = 2;
-  // New URL. Cleared by an empty string, as with description.
-  string url = 3;
+  // string clears the stored value rather than leaving it unchanged. At most
+  // 350 characters, the limit buf puts on an owner description.
+  string description = 2 [(buf.validate.field).string.max_len = 350];
+  // New URL. Cleared by an empty string, as with description. Otherwise it
+  // must be an absolute URI, as buf requires of an owner url.
+  string url = 3 [
+    (buf.validate.field).string.uri = true,
+    (buf.validate.field).ignore = IGNORE_IF_UNPOPULATED
+  ];
 }
 
 // UpdateOrgResponse carries the updated organization record.

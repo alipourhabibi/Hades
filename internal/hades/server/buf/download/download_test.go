@@ -8,6 +8,7 @@ import (
 	modulev1 "buf.build/gen/go/bufbuild/registry/protocolbuffers/go/buf/registry/module/v1"
 	"connectrpc.com/connect"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/internal/hades/server/buf/bufref"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,11 +33,11 @@ func (f *fakeResourceResolver) ResolveType(_ context.Context, _ string) (resourc
 }
 
 func newServer(h downloadProvider) *Server {
-	return &Server{handler: h, resolver: &fakeResourceResolver{rt: resource.ResourceTypeCommit}}
+	return newServerWithResolver(h, &fakeResourceResolver{rt: resource.ResourceTypeCommit})
 }
 
-func newServerWithResolver(h downloadProvider, r resourceResolver) *Server {
-	return &Server{handler: h, resolver: r}
+func newServerWithResolver(h downloadProvider, r bufref.TypeResolver) *Server {
+	return &Server{handler: h, refs: bufref.New(r, nil, nil, nil)}
 }
 
 func downloadValue(owner, module string) *modulev1.DownloadRequest_Value {

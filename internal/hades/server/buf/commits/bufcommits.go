@@ -12,9 +12,8 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/buf/dto"
 	"github.com/alipourhabibi/Hades/internal/hades/server"
+	"github.com/alipourhabibi/Hades/internal/hades/server/buf/bufref"
 	commit "github.com/alipourhabibi/Hades/internal/hades/server/commit"
-	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
-	"github.com/alipourhabibi/Hades/utils/connerr"
 	"github.com/alipourhabibi/Hades/utils/log"
 )
 
@@ -24,37 +23,25 @@ type commitsProvider interface {
 	GetCommits(ctx context.Context, commitIDs []string, moduleRefs []*registryv1.ModuleRef) ([]*registryv1.Commit, error)
 }
 
-// resourceResolver resolves a resource UUID to its type.
-type resourceResolver interface {
-	ResolveType(ctx context.Context, id string) (resource.ResourceType, error)
-}
-
 // Server is the buf.build protocol adapter for commit queries.
 // All business logic lives in commits.Handler (own handler).
 type Server struct {
 	modulev1connect.UnimplementedCommitServiceHandler
 
-	handler  commitsProvider
-	resolver resourceResolver
-	logger   *log.LoggerWrapper
+	handler commitsProvider
+	refs    *bufref.Resolver
+	logger  *log.LoggerWrapper
 }
 
 func NewServer(deps *server.Dependencies) *Server {
 	return &Server{
-		logger:   deps.Logger,
-		handler:  commit.NewHandler(deps),
-		resolver: deps.ResourceDB,
+		logger:  deps.Logger,
+		handler: commit.NewHandler(deps),
+		refs:    bufref.NewFromDeps(deps),
 	}
 }
 
 func (s *Server) GetCommits(ctx context.Context, req *connect.Request[modulev1.GetCommitsRequest]) (*connect.Response[modulev1.GetCommitsResponse], error) {
-	// Reject label/generic name refs before routing.
-	for _, r := range req.Msg.ResourceRefs {
-		if r.GetName().GetLabelName() != "" || r.GetName().GetRef() != "" {
-			return nil, connerr.Unimplemented("label refs and generic refs are not yet supported; use a module owner/name or a direct commit id")
-		}
-	}
-
 	// The refs are bucketed for one round trip. dto.ToGetCommitsResponsePB puts
 	// them back in request order, which buf relies on.
 	var commitIDs []string
@@ -63,33 +50,20 @@ func (s *Server) GetCommits(ctx context.Context, req *connect.Request[modulev1.G
 	refs := make([]dto.CommitRef, 0, len(req.Msg.ResourceRefs))
 
 	for _, r := range req.Msg.ResourceRefs {
-		if r.GetId() != "" {
-			rt, err := s.resolver.ResolveType(ctx, r.GetId())
-			if err != nil {
-				// Translated rather than returned raw. The error interceptor
-				// flattens anything that is not already a connect error to
-				// Internal, so an unregistered id surfaced as a 500 and a
-				// database failure surfaced as whatever the driver produced.
-				return nil, connerr.FromDB(err)
-			}
-			switch rt {
-			case resource.ResourceTypeCommit:
-				commitIDs = append(commitIDs, r.GetId())
-				refs = append(refs, dto.CommitRef{CommitID: r.GetId()})
-			case resource.ResourceTypeModule:
-				moduleRefs = append(moduleRefs, &registryv1.ModuleRef{Id: r.GetId()})
-				refs = append(refs, dto.CommitRef{ModuleID: r.GetId()})
-			case resource.ResourceTypeLabel:
-				return nil, connerr.Unimplemented("label refs are not yet supported in GetCommits")
-			default:
-				return nil, connerr.Unimplemented("unknown resource type for id: " + r.GetId())
-			}
-		} else {
-			moduleRefs = append(moduleRefs, &registryv1.ModuleRef{
-				Owner:  r.GetName().GetOwner(),
-				Module: r.GetName().GetModule(),
-			})
-			refs = append(refs, dto.CommitRef{ModuleName: r.GetName().GetOwner() + "/" + r.GetName().GetModule()})
+		t, err := s.refs.Resolve(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case t.CommitID != "":
+			commitIDs = append(commitIDs, t.CommitID)
+			refs = append(refs, dto.CommitRef{CommitID: t.CommitID})
+		case t.Module.GetId() != "":
+			moduleRefs = append(moduleRefs, t.Module)
+			refs = append(refs, dto.CommitRef{ModuleID: t.Module.GetId()})
+		default:
+			moduleRefs = append(moduleRefs, t.Module)
+			refs = append(refs, dto.CommitRef{ModuleName: t.Module.GetOwner() + "/" + t.Module.GetModule()})
 		}
 	}
 

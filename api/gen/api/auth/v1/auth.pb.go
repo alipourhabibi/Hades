@@ -170,7 +170,8 @@ type RegisterRequest struct {
 	// which defaults to 12, so a password accepted by this constraint can still
 	// be rejected with INVALID_ARGUMENT.
 	Password string `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
-	// Optional human-readable description shown on the user profile.
+	// Optional human-readable description shown on the user profile. At most 350
+	// characters, the limit buf puts on an owner description.
 	Description string `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
 	// Email address used for verification and password reset. Lowercased by the
 	// server. Required: an account with no address could not verify its email,
@@ -928,18 +929,18 @@ const file_api_auth_v1_auth_proto_rawDesc = "" +
 	"user_agent\x18\x03 \x01(\tR\tuserAgent\"H\n" +
 	"\rLoginResponse\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12!\n" +
-	"\fpending_totp\x18\x02 \x01(\bR\vpendingTotp\"\x9e\x01\n" +
+	"\fpending_totp\x18\x02 \x01(\bR\vpendingTotp\"\xa8\x01\n" +
 	"\x0fRegisterRequest\x12%\n" +
 	"\busername\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x02\x18 R\busername\x12#\n" +
-	"\bpassword\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\bR\bpassword\x12 \n" +
-	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x1d\n" +
+	"\bpassword\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\bR\bpassword\x12*\n" +
+	"\vdescription\x18\x03 \x01(\tB\b\xbaH\x05r\x03\x18\xde\x02R\vdescription\x12\x1d\n" +
 	"\x05email\x18\x04 \x01(\tB\a\xbaH\x04r\x02`\x01R\x05email\"+\n" +
 	"\x10RegisterResponse\x12\x17\n" +
-	"\auser_id\x18\x01 \x01(\tR\x06userId\"\x9c\x01\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\"\xa6\x01\n" +
 	"\rSigninRequest\x12%\n" +
 	"\busername\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x02\x18 R\busername\x12#\n" +
-	"\bpassword\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\bR\bpassword\x12 \n" +
-	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x1d\n" +
+	"\bpassword\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\bR\bpassword\x12*\n" +
+	"\vdescription\x18\x03 \x01(\tB\b\xbaH\x05r\x03\x18\xde\x02R\vdescription\x12\x1d\n" +
 	"\x05email\x18\x04 \x01(\tB\a\xbaH\x04r\x02`\x01R\x05email\"(\n" +
 	"\x0eSigninResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\bR\x06status\"\x0f\n" +

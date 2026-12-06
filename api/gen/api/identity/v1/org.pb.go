@@ -293,9 +293,11 @@ type CreateOrgRequest struct {
 	// reserved route names: an org name is the first path segment of every module
 	// it owns.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// Optional human-readable description.
+	// Optional human-readable description. At most 350 characters, the limit
+	// buf puts on an owner description.
 	Description string `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
-	// Optional URL associated with the organization.
+	// Optional URL associated with the organization. When set, an absolute URI,
+	// as buf requires of an owner url.
 	Url           string `protobuf:"bytes,3,opt,name=url,proto3" json:"url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -403,9 +405,11 @@ type UpdateOrgRequest struct {
 	// Username of the organization to update.
 	OrgName string `protobuf:"bytes,1,opt,name=org_name,json=orgName,proto3" json:"org_name,omitempty"`
 	// New description. Both fields are written on every call, so passing an empty
-	// string clears the stored value rather than leaving it unchanged.
+	// string clears the stored value rather than leaving it unchanged. At most
+	// 350 characters, the limit buf puts on an owner description.
 	Description string `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
-	// New URL. Cleared by an empty string, as with description.
+	// New URL. Cleared by an empty string, as with description. Otherwise it
+	// must be an absolute URI, as buf requires of an owner url.
 	Url           string `protobuf:"bytes,3,opt,name=url,proto3" json:"url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -932,17 +936,17 @@ const file_api_identity_v1_org_proto_rawDesc = "" +
 	"\x15ListOrgMembersRequest\x12!\n" +
 	"\borg_name\x18\x01 \x01(\tB\x06\xbaH\x03\xc8\x01\x01R\aorgName\"T\n" +
 	"\x16ListOrgMembersResponse\x12:\n" +
-	"\amembers\x18\x01 \x03(\v2 .hades.api.identity.v1.OrgMemberR\amembers\"c\n" +
+	"\amembers\x18\x01 \x03(\v2 .hades.api.identity.v1.OrgMemberR\amembers\"z\n" +
 	"\x10CreateOrgRequest\x12\x1b\n" +
-	"\x04name\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x04name\x12 \n" +
-	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x10\n" +
-	"\x03url\x18\x03 \x01(\tR\x03url\"B\n" +
+	"\x04name\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x04name\x12*\n" +
+	"\vdescription\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xde\x02R\vdescription\x12\x1d\n" +
+	"\x03url\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\x03url\"B\n" +
 	"\x11CreateOrgResponse\x12-\n" +
-	"\x03org\x18\x01 \x01(\v2\x1b.hades.api.identity.v1.UserR\x03org\"j\n" +
+	"\x03org\x18\x01 \x01(\v2\x1b.hades.api.identity.v1.UserR\x03org\"\x81\x01\n" +
 	"\x10UpdateOrgRequest\x12\"\n" +
-	"\borg_name\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\aorgName\x12 \n" +
-	"\vdescription\x18\x02 \x01(\tR\vdescription\x12\x10\n" +
-	"\x03url\x18\x03 \x01(\tR\x03url\"B\n" +
+	"\borg_name\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\aorgName\x12*\n" +
+	"\vdescription\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xde\x02R\vdescription\x12\x1d\n" +
+	"\x03url\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\x88\x01\x01R\x03url\"B\n" +
 	"\x11UpdateOrgResponse\x12-\n" +
 	"\x03org\x18\x01 \x01(\v2\x1b.hades.api.identity.v1.UserR\x03org\"r\n" +
 	"\x13AddOrgMemberRequest\x12\"\n" +

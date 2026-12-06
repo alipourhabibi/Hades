@@ -55,8 +55,9 @@ message RegisterRequest {
   // which defaults to 12, so a password accepted by this constraint can still
   // be rejected with INVALID_ARGUMENT.
   string password = 2 [(buf.validate.field).string.min_len = 8];
-  // Optional human-readable description shown on the user profile.
-  string description = 3;
+  // Optional human-readable description shown on the user profile. At most 350
+  // characters, the limit buf puts on an owner description.
+  string description = 3 [(buf.validate.field).string.max_len = 350];
   // Email address used for verification and password reset. Lowercased by the
   // server. Required: an account with no address could not verify its email,
   // and Login refuses unverified accounts.
@@ -77,7 +78,7 @@ message SigninRequest {
     max_len: 32
   }];
   string password = 2 [(buf.validate.field).string.min_len = 8];
-  string description = 3;
+  string description = 3 [(buf.validate.field).string.max_len = 350];
   string email = 4 [(buf.validate.field).string.email = true];
 }
 
