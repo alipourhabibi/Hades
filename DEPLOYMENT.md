@@ -54,7 +54,7 @@ That's it. Caddy automatically obtains a TLS certificate from Let's Encrypt on f
 
 A fresh registry has none of the modules people usually depend on, so
 `buf dep update` fails on `yourdomain.com/bufbuild/protovalidate`.
-`development/seed-well-known.sh` pushes three of them, at pinned commits, as
+`development/seed-well-known.sh` pushes four of them, at pinned commits, as
 public modules under orgs of the same names as on buf.build:
 
 | Module | Upstream |
@@ -62,10 +62,11 @@ public modules under orgs of the same names as on buf.build:
 | `googleapis/googleapis` | `buf.build/googleapis/googleapis` |
 | `bufbuild/protovalidate` | `buf.build/bufbuild/protovalidate` |
 | `envoyproxy/protoc-gen-validate` | `buf.build/envoyproxy/protoc-gen-validate` |
+| `grpc/grpc` | `buf.build/grpc/grpc` |
 
-`grpc/grpc` is not seeded yet: its files sit in directories that do not match
-their packages, every lint preset checks that, and a push always runs lint. Its
-owner name is still reserved.
+They use the `NONE` lint preset and no breaking check: the files are
+upstream's, and grpc's do not even sit in directories that match their
+packages.
 
 1. Keep the four org names in `server.reservedOwnerNames` (`config/prod.yaml`
    lists them). Then nobody can register them and publish a fake module under a
@@ -88,7 +89,7 @@ fetches anything. With no network, export the modules elsewhere into
 calls nothing but your registry. The token goes to buf only for your registry
 host (`BUF_TOKEN=<token>@<host>`), never to buf.build, and is never printed.
 
-All three upstreams are Apache-2.0. The script adds the licence text when an
+All four upstreams are Apache-2.0. The script adds the licence text when an
 export leaves it out. Running it again is safe and makes no new commits.
 
 ## Optional: change credentials

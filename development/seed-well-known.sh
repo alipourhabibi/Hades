@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# Seed the well-known modules into a Hades registry: googleapis, protovalidate
-# and protoc-gen-validate. Each becomes a public module under an org of
+# Seed the well-known modules into a Hades registry: googleapis, protovalidate,
+# protoc-gen-validate and grpc. Each becomes a public module under an org of
 # the same name as on buf.build, so a buf.yaml can depend on
 # <registry>/bufbuild/protovalidate and so on.
 #
@@ -65,10 +65,8 @@ MODULES=(
     "googleapis/googleapis 8ac61b9e502343289c8c42b17aa5b245"
     "bufbuild/protovalidate d39267d9df8f4053bbac6b956a23169f"
     "envoyproxy/protoc-gen-validate daf171c6cdb54629b5f51e345a79e4dd"
+    "grpc/grpc d8fd832299d7464a9afbce089ddecd38 googleapis/googleapis"
 )
-# grpc/grpc (d8fd832299d7464a9afbce089ddecd38, depends on googleapis) is not
-# seeded yet. Its files are not in directories that match their packages, every
-# lint preset checks that, and a push always runs lint.
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -119,14 +117,14 @@ for entry in "${MODULES[@]}"; do
         fi
     } >"$dir/buf.yaml"
 
-    # The upstream files follow their own style, not ours, and a new pin may
-    # change them in ways a consumer expects. So the push runs only the
-    # MINIMAL lint rules and no breaking check.
+    # The upstream files follow their own layout, not ours (grpc's do not even
+    # match their packages), and a new pin may change them in ways a consumer
+    # expects. So the module runs no lint and no breaking check.
     call hades.api.identity.v1.OrgService/CreateOrg \
         "{\"name\": \"$owner\", \"description\": \"Well-known modules from buf.build/$owner\"}" ||
         { echo "Error: could not create org $owner for $full." >&2; exit 1; }
     call hades.api.registry.v1.ModuleService/CreateModuleByName \
-        "{\"owner\": \"$owner\", \"name\": \"$module\", \"visibility\": \"MODULE_VISIBILITY_PUBLIC\", \"description\": \"buf.build/$full at $commit\", \"lint_preset\": \"LINT_PRESET_MINIMAL\", \"breaking_enabled\": false}" ||
+        "{\"owner\": \"$owner\", \"name\": \"$module\", \"visibility\": \"MODULE_VISIBILITY_PUBLIC\", \"description\": \"buf.build/$full at $commit\", \"lint_preset\": \"LINT_PRESET_NONE\", \"breaking_enabled\": false}" ||
         { echo "Error: could not create module $full." >&2; exit 1; }
 
     # BUF_TOKEN=<token>@<host> gives the token to this registry only. It never

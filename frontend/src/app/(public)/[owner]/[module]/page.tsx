@@ -209,17 +209,16 @@ function ModuleDetailContent() {
   if (!mod) return null;
   const pub = isPublic(mod.visibility);
   const latestCommit = commits[0] || null;
-  const lintPresetByNum: Record<number, string> = { 0: 'DEFAULT', 1: 'DEFAULT', 2: 'BASIC', 3: 'MINIMAL', 4: 'COMMENTS' };
-  const lintPresetByStr: Record<string, string> = { LINT_PRESET_UNSPECIFIED: 'DEFAULT', LINT_PRESET_DEFAULT: 'DEFAULT', LINT_PRESET_BASIC: 'BASIC', LINT_PRESET_MINIMAL: 'MINIMAL', LINT_PRESET_COMMENTS: 'COMMENTS' };
+  const lintPresetByNum: Record<number, string> = { 0: 'DEFAULT', 1: 'DEFAULT', 2: 'BASIC', 3: 'MINIMAL', 4: 'COMMENTS', 5: 'NONE' };
+  const lintPresetByStr: Record<string, string> = { LINT_PRESET_UNSPECIFIED: 'DEFAULT', LINT_PRESET_DEFAULT: 'DEFAULT', LINT_PRESET_BASIC: 'BASIC', LINT_PRESET_MINIMAL: 'MINIMAL', LINT_PRESET_COMMENTS: 'COMMENTS', LINT_PRESET_NONE: 'NONE' };
   const lintRule = typeof mod.lintPreset === 'string' ? (lintPresetByStr[mod.lintPreset] ?? 'DEFAULT') : (lintPresetByNum[mod.lintPreset ?? 1] ?? 'DEFAULT');
   const bufYaml = [
     'version: v2',
     'modules:',
     '  - path: .',
     `    name: ${DOMAIN}/${owner}/${moduleName}`,
-    'lint:',
-    '  use:',
-    `    - ${lintRule}`,
+    // NONE has no lint block, like the file the server writes.
+    ...(lintRule !== 'NONE' ? ['lint:', '  use:', `    - ${lintRule}`] : []),
     ...(mod.breakingEnabled === true ? ['breaking:', '  use:', '    - FILE'] : []),
   ].join('\n');
   const dirSegments = dirPath ? dirPath.split('/').filter(Boolean) : [];
@@ -479,6 +478,7 @@ function ModuleDetailContent() {
                 <option value="LINT_PRESET_BASIC">BASIC</option>
                 <option value="LINT_PRESET_MINIMAL">MINIMAL</option>
                 <option value="LINT_PRESET_COMMENTS">COMMENTS</option>
+                <option value="LINT_PRESET_NONE">NONE (no lint)</option>
               </select>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

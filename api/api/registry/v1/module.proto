@@ -42,6 +42,9 @@ enum LintPreset {
   LINT_PRESET_MINIMAL  = 3;
   // DEFAULT plus all comment rules.
   LINT_PRESET_COMMENTS = 4;
+  // No lint rules. For modules whose files you do not control, like a copy
+  // of an upstream module. The breaking check still runs if it is on.
+  LINT_PRESET_NONE     = 5;
 }
 
 // Module is the metadata record for a Hades schema repository.

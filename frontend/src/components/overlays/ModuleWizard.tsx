@@ -24,6 +24,7 @@ const LINT_PRESETS = [
   { id: 'BASIC',    label: 'BASIC',    desc: 'A smaller, more permissive set' },
   { id: 'MINIMAL',  label: 'MINIMAL',  desc: 'Only the most critical checks' },
   { id: 'COMMENTS', label: 'COMMENTS', desc: 'DEFAULT + all comment rules' },
+  { id: 'NONE',     label: 'NONE',     desc: 'No lint, for files you do not control' },
 ];
 
 // A module as ListModules returns it, only the fields the search shows.
@@ -126,9 +127,8 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
     'modules:',
     '  - path: .',
     `    name: ${DOMAIN}/${owner}/${name || 'my-module'}`,
-    'lint:',
-    '  use:',
-    `    - ${lintPreset}`,
+    // NONE has no lint block, like the file the server writes.
+    ...(lintPreset !== 'NONE' ? ['lint:', '  use:', `    - ${lintPreset}`] : []),
     ...(breaking ? ['breaking:', '  use:', '    - FILE'] : []),
   ].join('\n'), deps);
 
@@ -175,6 +175,7 @@ const ModuleWizard: React.FC<ModuleWizardProps> = ({ onClose, onCreated }) => {
         BASIC:    'LINT_PRESET_BASIC',
         MINIMAL:  'LINT_PRESET_MINIMAL',
         COMMENTS: 'LINT_PRESET_COMMENTS',
+        NONE:     'LINT_PRESET_NONE',
       };
       const res = await rpcFetch<{ module?: { name?: string; ownerName?: string } }>(
         '/hades.api.registry.v1.ModuleService/CreateModuleByName',

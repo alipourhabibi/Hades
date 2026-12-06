@@ -353,6 +353,39 @@ func TestPushRunsLintAndRecordsTheResult(t *testing.T) {
 	assert.Len(t, after, len(before), "a rejected push leaves no commit behind")
 }
 
+// A module with the NONE preset holds files it does not control, like an
+// upstream copy. The same layout the default preset refuses must push, and no
+// CI row may claim that lint passed.
+func TestPushWithTheNonePresetRunsNoLint(t *testing.T) {
+	if _, err := exec.LookPath("buf"); err != nil {
+		t.Skip("buf binary not installed; lint and breaking checks cannot run")
+	}
+
+	s := newStack(t, true)
+	_, ctx := s.user(t, "alice")
+	created, err := s.module.CreateModuleByName(ctx, connect.NewRequest(&registryv1.CreateModuleByNameRequest{
+		Name:       "upstream",
+		Visibility: registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC,
+		LintPreset: registryv1.LintPreset_LINT_PRESET_NONE,
+	}))
+	require.NoError(t, err)
+	mod := created.Msg.Module
+	assert.Equal(t, registryv1.LintPreset_LINT_PRESET_NONE, mod.LintPreset)
+
+	seed, _, err := s.env.Git.GetFile(ctx, "alice/upstream", "main", "buf.yaml", 0)
+	require.NoError(t, err)
+	assert.NotContains(t, string(seed), "lint:", "the seed buf.yaml has no lint block")
+
+	commits, err := s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
+		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "upstream"},
+		Files:     []*registryv1.File{{Path: "wrong/place/b.proto", Content: []byte(protoFile("totally.unrelated"))}},
+	}}))
+	require.NoError(t, err, "a layout the default preset refuses pushes with NONE")
+
+	_, err = s.env.DB.CIRun().GetByModuleAndCommit(ctx, mod.Id, commits[0].CommitHash)
+	assert.Error(t, err, "no CI row, because lint did not run")
+}
+
 // --- helpers ---------------------------------------------------------------
 
 func (s *stack) mustCreateModule(t *testing.T, ctx context.Context, name string) *registryv1.Module {

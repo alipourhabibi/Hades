@@ -146,6 +146,9 @@ const (
 	LintPreset_LINT_PRESET_MINIMAL LintPreset = 3
 	// DEFAULT plus all comment rules.
 	LintPreset_LINT_PRESET_COMMENTS LintPreset = 4
+	// No lint rules. For modules whose files you do not control, like a copy
+	// of an upstream module. The breaking check still runs if it is on.
+	LintPreset_LINT_PRESET_NONE LintPreset = 5
 )
 
 // Enum value maps for LintPreset.
@@ -156,6 +159,7 @@ var (
 		2: "LINT_PRESET_BASIC",
 		3: "LINT_PRESET_MINIMAL",
 		4: "LINT_PRESET_COMMENTS",
+		5: "LINT_PRESET_NONE",
 	}
 	LintPreset_value = map[string]int32{
 		"LINT_PRESET_UNSPECIFIED": 0,
@@ -163,6 +167,7 @@ var (
 		"LINT_PRESET_BASIC":       2,
 		"LINT_PRESET_MINIMAL":     3,
 		"LINT_PRESET_COMMENTS":    4,
+		"LINT_PRESET_NONE":        5,
 	}
 )
 
@@ -1032,14 +1037,15 @@ const file_api_registry_v1_module_proto_rawDesc = "" +
 	"\vModuleState\x12\x1c\n" +
 	"\x18MODULE_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13MODULE_STATE_ACTIVE\x10\x01\x12\x1b\n" +
-	"\x17MODULE_STATE_DEPRECATED\x10\x02*\x8c\x01\n" +
+	"\x17MODULE_STATE_DEPRECATED\x10\x02*\xa2\x01\n" +
 	"\n" +
 	"LintPreset\x12\x1b\n" +
 	"\x17LINT_PRESET_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13LINT_PRESET_DEFAULT\x10\x01\x12\x15\n" +
 	"\x11LINT_PRESET_BASIC\x10\x02\x12\x17\n" +
 	"\x13LINT_PRESET_MINIMAL\x10\x03\x12\x18\n" +
-	"\x14LINT_PRESET_COMMENTS\x10\x042\xb9\x03\n" +
+	"\x14LINT_PRESET_COMMENTS\x10\x04\x12\x14\n" +
+	"\x10LINT_PRESET_NONE\x10\x052\xb9\x03\n" +
 	"\rModuleService\x12y\n" +
 	"\x12CreateModuleByName\x120.hades.api.registry.v1.CreateModuleByNameRequest\x1a1.hades.api.registry.v1.CreateModuleByNameResponse\x12d\n" +
 	"\vListModules\x12).hades.api.registry.v1.ListModulesRequest\x1a*.hades.api.registry.v1.ListModulesResponse\x12^\n" +

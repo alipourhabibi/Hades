@@ -65,9 +65,10 @@ type uploadWorkItem struct {
 // push, and CIRun rows are keyed by (module, commit_hash), so a rejected push
 // has no commit to key a record on.
 type ciResult struct {
-	// ran is false when linting is switched off for the deployment, in which
-	// case no record is written: a row claiming "passed" for checks that never
-	// executed would be worse than no row.
+	// ran is false when lint did not run: switched off for the deployment, or
+	// the module uses the NONE preset. Then no record is written: a row
+	// claiming "passed" for checks that never executed would be worse than no
+	// row. So a NONE module's breaking result is not recorded either.
 	ran bool
 	// breakingRan is false when the check did not run: the server config or
 	// the module turns it off, no checker is wired, or the previous commit has
@@ -783,12 +784,16 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 		return result, connerr.Internal("failed to write buf.yaml")
 	}
 
-	if err := h.protoLinter.Lint(ctx, tmpDir, ownPaths...); err != nil {
-		checksSpan.RecordError(err)
-		checksSpan.SetStatus(codes.Error, "lint")
-		return result, connerr.InvalidArgument(err.Error())
+	// The NONE preset runs no lint. Then ran stays false, so no CI row claims
+	// that lint passed. The breaking check below still runs.
+	if lintPreset != "" {
+		if err := h.protoLinter.Lint(ctx, tmpDir, ownPaths...); err != nil {
+			checksSpan.RecordError(err)
+			checksSpan.SetStatus(codes.Error, "lint")
+			return result, connerr.InvalidArgument(err.Error())
+		}
+		result.ran = true
 	}
-	result.ran = true
 
 	// The predecessor needs a .proto file. A new module's seed commit holds only
 	// README.md, and buf fails on a module with no .proto files, so the first
@@ -1000,16 +1005,22 @@ func generateBufYAML(m *registryv1.Module, registryHost string) []byte {
 	if registryHost != "" {
 		bsrName = registryHost + "/" + m.Name
 	}
-	out := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\nlint:\n  use:\n    - %s\n",
-		bsrName, lintPresetToRule(m.LintPreset))
+	out := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\n", bsrName)
+	if rule := lintPresetToRule(m.LintPreset); rule != "" {
+		out += "lint:\n  use:\n    - " + rule + "\n"
+	}
 	if m.BreakingEnabled {
 		out += "breaking:\n  use:\n    - FILE\n"
 	}
 	return []byte(out)
 }
 
+// lintPresetToRule gives the buf lint category for a preset. NONE gives "",
+// which means the push runs no lint.
 func lintPresetToRule(p registryv1.LintPreset) string {
 	switch p {
+	case registryv1.LintPreset_LINT_PRESET_NONE:
+		return ""
 	case registryv1.LintPreset_LINT_PRESET_BASIC:
 		return "BASIC"
 	case registryv1.LintPreset_LINT_PRESET_MINIMAL:
@@ -1026,7 +1037,10 @@ func lintPresetToRule(p registryv1.LintPreset) string {
 // ignore lists paths the breaking check skips.
 func ensureBufYAML(dir, lintPreset string, breakingEnabled bool, ignore []string) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "version: v2\nlint:\n  use:\n    - %s\n", lintPreset)
+	b.WriteString("version: v2\n")
+	if lintPreset != "" {
+		fmt.Fprintf(&b, "lint:\n  use:\n    - %s\n", lintPreset)
+	}
 	if breakingEnabled {
 		b.WriteString("breaking:\n  use:\n    - FILE\n")
 		if len(ignore) > 0 {

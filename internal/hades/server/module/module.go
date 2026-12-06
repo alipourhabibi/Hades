@@ -302,7 +302,10 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 	if s.registryHost != "" {
 		bsrName = s.registryHost + "/" + moduleFullName
 	}
-	bufYAML := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\nlint:\n  use:\n    - %s\n", bsrName, lintPresetToRule(lintPreset))
+	bufYAML := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\n", bsrName)
+	if rule := lintPresetToRule(lintPreset); rule != "" {
+		bufYAML += "lint:\n  use:\n    - " + rule + "\n"
+	}
 	if breakingEnabled {
 		bufYAML += "breaking:\n  use:\n    - FILE\n"
 	}
@@ -539,8 +542,12 @@ func (s *Server) UpdateModule(ctx context.Context, in *connect.Request[registryp
 	}, nil
 }
 
+// lintPresetToRule gives the buf lint category for a preset. NONE gives "",
+// which means no lint block.
 func lintPresetToRule(p registrypbv1.LintPreset) string {
 	switch p {
+	case registrypbv1.LintPreset_LINT_PRESET_NONE:
+		return ""
 	case registrypbv1.LintPreset_LINT_PRESET_BASIC:
 		return "BASIC"
 	case registrypbv1.LintPreset_LINT_PRESET_MINIMAL:
