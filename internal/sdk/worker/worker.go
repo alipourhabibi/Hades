@@ -238,7 +238,7 @@ func (w *Worker) process(ctx context.Context, job *sdkjob.SDKJob) {
 		telemetry.SDKJobDuration.Record(ctx, float64(time.Since(start).Milliseconds()), langAttr)
 	}
 
-	// 1. Fetch commit metadata (CommitHash + Module.Name needed for BlobService).
+	// 1. Fetch commit metadata (CommitHash + Module.Name needed to read the files).
 	commitRecord, err := w.commitDB.GetCommitById(ctx, job.CommitID)
 	if err != nil {
 		markFailed(fmt.Sprintf("get commit: %v", err))

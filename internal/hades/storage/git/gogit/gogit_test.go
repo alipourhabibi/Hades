@@ -11,6 +11,7 @@ import (
 
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git/gogit"
+	"github.com/alipourhabibi/Hades/internal/hades/testsupport"
 )
 
 func newTestStorage(t *testing.T) (*gogit.GoGitStorage, string) {
@@ -93,6 +94,12 @@ func TestListFiles(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("ListFiles: got %d files, want 2", len(files))
 	}
+}
+
+// The whole-commit reads. The live gitaly test runs the same check.
+func TestCommitReads(t *testing.T) {
+	s, _ := newTestStorage(t)
+	testsupport.CheckCommitReads(t, s)
 }
 
 func TestListBlobs(t *testing.T) {

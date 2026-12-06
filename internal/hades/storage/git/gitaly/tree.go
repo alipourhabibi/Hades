@@ -144,8 +144,10 @@ func (s *TreeService) readBlobs(ctx context.Context, repoPath, ref string, paths
 		return fmt.Errorf("GetBlobs: %w", err)
 	}
 
-	// Answers come in request order. The first message of each answer carries
-	// the path; later chunks carry only data.
+	// Answers come in request order. Only the first message of an answer has
+	// an oid, or no oid and no data when the path is missing. A later chunk has
+	// data and no oid. Gitaly does not promise the path is only on the first
+	// message, so we do not use it to find a new answer.
 	next := 0
 	var cur []byte
 	open := false
@@ -164,7 +166,7 @@ func (s *TreeService) readBlobs(ctx context.Context, repoPath, ref string, paths
 		if err != nil {
 			return fmt.Errorf("GetBlobs recv: %w", err)
 		}
-		if len(msg.GetPath()) == 0 {
+		if msg.GetOid() == "" && len(msg.GetData()) > 0 {
 			if !open {
 				return fmt.Errorf("GetBlobs: data before any path")
 			}

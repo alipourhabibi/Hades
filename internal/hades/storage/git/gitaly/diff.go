@@ -89,17 +89,9 @@ func (s *DiffService) GetCommitDiff(ctx context.Context, repoPath, commitHash st
 			return nil, err
 		}
 
-		if current == nil || (len(chunk.FromPath) > 0 || len(chunk.ToPath) > 0) {
-			if current != nil {
-				// countDiffLines runs here too, not only on the EndOfPatch
-				// branch. Without it, any file whose diff did not end with an
-				// EndOfPatch chunk was reported with zero additions and zero
-				// deletions.
-				current.Patch = patchBuf.String()
-				countDiffLines(current)
-				diffs = append(diffs, current)
-				patchBuf.Reset()
-			}
+		// A file diff ends only at EndOfPatch. Gitaly does not promise that
+		// later chunks leave out the paths, so a path does not start a new file.
+		if current == nil {
 			isNew := chunk.OldMode == 0 && chunk.NewMode != 0
 			isDel := chunk.NewMode == 0 && chunk.OldMode != 0
 			isRen := !isNew && !isDel && string(chunk.FromPath) != string(chunk.ToPath) &&
