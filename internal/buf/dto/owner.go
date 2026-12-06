@@ -62,6 +62,10 @@ func ToBufOwnerPB(in *identityv1.User) (*ownerv1.Owner, error) {
 				Type:               ownerv1.UserType_USER_TYPE_STANDARD,
 				State:              toBufUserState(in.GetState()),
 				VerificationStatus: ownerv1.UserVerificationStatus_USER_VERIFICATION_STATUS_UNVERIFIED,
+				// Instance admins are opa.superAdmins in the config, which this
+				// mapping cannot see. MEMBER would call an admin a regular
+				// member. The field is not required, so unspecified is honest.
+				UserInstanceRole: ownerv1.UserInstanceRole_USER_INSTANCE_ROLE_UNSPECIFIED,
 			},
 		},
 	}, nil
