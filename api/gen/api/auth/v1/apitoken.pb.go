@@ -100,9 +100,9 @@ type APIToken struct {
 	Prefix string `protobuf:"bytes,3,opt,name=prefix,proto3" json:"prefix,omitempty"`
 	// Granted permission scopes, in one of two forms:
 	//
-	//   resource:action           applies to every module
-	//   resource:action:domain    applies to one module ("alice/mymod") or to
-	//                             one namespace ("alice/*")
+	//	resource:action           applies to every module
+	//	resource:action:domain    applies to one module ("alice/mymod") or to
+	//	                          one namespace ("alice/*")
 	//
 	// A scope never widens what the owning user may do; it only narrows it.
 	Scopes []string `protobuf:"bytes,4,rep,name=scopes,proto3" json:"scopes,omitempty"`
