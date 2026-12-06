@@ -130,6 +130,11 @@ WHERE c.id = ?`, id).Scan(
 		&cmt.Module.Url, &cmt.Module.DefaultLabelName,
 	)
 	if err != nil {
+		// The same sentinel as PostgreSQL. Callers test for it, and a push must
+		// not tell a missing commit from one it may not read.
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, commit.ErrNotFound
+		}
 		return nil, err
 	}
 	cmt.Digest.Value = commit.DecodeDigest(digestHex)
@@ -236,7 +241,7 @@ func (c *SQLiteCommitStorage) ListByModule(ctx context.Context, moduleID string,
 	// one-second resolution, and without a second key a page boundary can drop
 	// or repeat a commit when several land in the same second.
 	rows, err := c.q(ctx).QueryContext(ctx,
-		`SELECT `+sqliteCommitJoinCols+` WHERE c.module_id = ? ORDER BY c.create_time DESC, c.rowid DESC LIMIT ? OFFSET ?`, moduleID, limit, offset)
+		`SELECT `+sqliteCommitJoinCols+` WHERE c.module_id = ? ORDER BY c.create_time DESC, c.rowid DESC LIMIT ?+0 OFFSET ?`, moduleID, limit, offset)
 	if err != nil {
 		return nil, err
 	}

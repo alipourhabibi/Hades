@@ -20,7 +20,6 @@ import (
 // goroutines per process, none of which were ever closed.
 type StorageService struct {
 	CommitService     *CommitService
-	BlobService       *BlobService
 	OperattionService *OperationService
 	RepositoryService *RepositoryService
 	DiffService       *DiffService
@@ -54,7 +53,6 @@ func NewStorage(c config.Gitaly) (*StorageService, error) {
 		CommitService:     newCommitService(conn, c),
 		OperattionService: newOperationService(conn, c),
 		RepositoryService: newRepositoryService(conn, c),
-		BlobService:       newBlobService(conn, c),
 		DiffService:       newDiffService(conn, c),
 		TreeService:       newTreeService(conn, c),
 		conn:              conn,

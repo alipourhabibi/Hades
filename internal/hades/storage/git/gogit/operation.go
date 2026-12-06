@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -21,7 +23,7 @@ import (
 // It sits above the compare-and-swap, not instead of it. The CAS is the
 // authority and is what makes concurrent writers correct; the lock only means
 // that the common case of two pushes to the same module waits rather than one
-// of them failing and having to be retried. See docs2/adr/007.
+// of them failing and having to be retried. See docs/adr/007.
 var repoLocks sync.Map // repoPath -> *sync.Mutex
 
 func lockRepo(repoPath string) func() {
@@ -183,7 +185,7 @@ func (g *GoGitStorage) PutFiles(_ context.Context, req git.PutFilesRequest) (str
 	}
 
 	newRef := plumbing.NewHashReference(branchRef, commitHash)
-	if err := objStore.SetReference(newRef); err != nil {
+	if err := g.setRef(req.RepoPath, newRef); err != nil {
 		return "", fmt.Errorf("gogit: update ref %s: %w", req.Branch, err)
 	}
 
@@ -313,5 +315,48 @@ func (g *GoGitStorage) RollbackCommit(_ context.Context, repoPath, branch, curre
 
 	prev := plumbing.NewHash(previousHead)
 	ref := plumbing.NewHashReference(plumbing.NewBranchReferenceName(branch), prev)
-	return repo.Storer.SetReference(ref)
+	return g.setRef(repoPath, ref)
+}
+
+// setRef writes a branch ref through a temp file and a rename. go-git's
+// SetReference truncates the ref file and then writes it, so a read in
+// between saw an empty ref and answered not found. A rename is atomic: a
+// reader sees the old hash or the new one. The caller holds lockRepo.
+func (g *GoGitStorage) setRef(repoPath string, ref *plumbing.Reference) error {
+	dir, err := g.repoPath(repoPath)
+	if err != nil {
+		return err
+	}
+	// go-git's SetReference checked the name. Ours must stay under refs/.
+	name := filepath.Join(dir, filepath.FromSlash(ref.Name().String()))
+	if !strings.HasPrefix(name, filepath.Join(dir, "refs")+string(filepath.Separator)) {
+		return fmt.Errorf("gogit: bad ref name %q", ref.Name())
+	}
+	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		return err
+	}
+	// The temp file sits in the repo root, not under refs/, so one left by a
+	// crash is never read as a branch. Same filesystem, so the rename is atomic.
+	tmp, err := os.CreateTemp(dir, ".ref-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // a no-op once renamed
+	// Group-readable, like the repo directories, so backups can read refs.
+	if err := tmp.Chmod(0o640); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(ref.Hash().String() + "\n"); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), name)
 }

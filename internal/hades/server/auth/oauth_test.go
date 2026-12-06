@@ -1,13 +1,24 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
+	"github.com/alipourhabibi/Hades/config"
+	"github.com/alipourhabibi/Hades/internal/buf/dto"
+	"github.com/alipourhabibi/Hades/internal/hades/constants"
+	dbuser "github.com/alipourhabibi/Hades/internal/hades/storage/db/user"
+	"github.com/alipourhabibi/Hades/utils/connerr"
 )
 
 // newStubProviderClient returns an http.Client whose requests are all served by
@@ -138,6 +149,62 @@ func TestFetchGoogleProfile_RejectsNonOKStatus(t *testing.T) {
 
 	_, _, err := fetchGoogleProfile(client)
 	require.Error(t, err)
+}
+
+// takenUsers answers GetByUsername from a set. The other methods are not used.
+type takenUsers struct {
+	dbuser.Storage
+	taken map[string]bool
+}
+
+func (u takenUsers) GetByUsername(_ context.Context, name string) (*identityv1.User, error) {
+	if u.taken[name] {
+		return &identityv1.User{Username: name}, nil
+	}
+	return nil, connerr.ErrNotFound
+}
+
+// The username becomes a buf owner, so it must pass buf's owner rule, and the
+// whoami reply built from it must pass buf's validator.
+func TestGenerateOAuthUsername_IsAValidBufOwner(t *testing.T) {
+	googleID := "123456789012345678901" // 21 digits, the longest Google subject seen
+	s := &Server{userStorage: takenUsers{taken: map[string]bool{
+		"github-42":                 true,
+		"google-" + googleID:        true,
+		"google-" + googleID + "-1": true,
+	}}}
+
+	cases := map[string]string{
+		"github-7":                  "7",
+		"github-42-1":               "42",
+		"google-" + googleID + "-2": googleID,
+	}
+	for want, uid := range cases {
+		provider := strings.SplitN(want, "-", 2)[0]
+		got, err := s.generateOAuthUsername(context.Background(), provider, uid)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		require.NoError(t, constants.ValidateOwnerName(got))
+
+		reply, err := dto.ToGetCurrentUserResponsePB(&identityv1.User{
+			Id:         "e802afb4-4358-45c0-be9e-adb4813df619",
+			Username:   got,
+			CreateTime: timestamppb.Now(),
+			UpdateTime: timestamppb.Now(),
+			State:      identityv1.UserState_USER_STATE_ACTIVE,
+		})
+		require.NoError(t, err)
+		require.NoError(t, protovalidate.Validate(reply), "username %q", got)
+	}
+}
+
+// A generated name may still land on a name the operator reserved. It is
+// skipped like a taken one.
+func TestGenerateOAuthUsername_SkipsAConfiguredReservedName(t *testing.T) {
+	s := &Server{userStorage: takenUsers{taken: map[string]bool{}}, reservedOwners: config.OwnerNames{"github-7"}}
+	got, err := s.generateOAuthUsername(context.Background(), "github", "7")
+	require.NoError(t, err)
+	assert.Equal(t, "github-7-1", got)
 }
 
 func TestFetchGoogleProfile_RejectsEmptySubject(t *testing.T) {

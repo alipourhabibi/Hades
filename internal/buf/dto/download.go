@@ -5,6 +5,19 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 )
 
+// ToDownloadResponsePB builds the Download reply, in the order given.
+func ToDownloadResponsePB(in []*registryv1.DownloadResponseContent) (*modulev1.DownloadResponse, error) {
+	contents := make([]*modulev1.DownloadResponse_Content, 0, len(in))
+	for _, d := range in {
+		c, err := ToContentPB(d)
+		if err != nil {
+			return nil, err
+		}
+		contents = append(contents, c)
+	}
+	return &modulev1.DownloadResponse{Contents: contents}, nil
+}
+
 // ToContentPB converts internal download content to the buf.build wire type.
 func ToContentPB(in *registryv1.DownloadResponseContent) (*modulev1.DownloadResponse_Content, error) {
 	cmt, err := ToCommitPB(in.GetCommit())

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
@@ -64,9 +65,10 @@ type uploadWorkItem struct {
 // push, and CIRun rows are keyed by (module, commit_hash), so a rejected push
 // has no commit to key a record on.
 type ciResult struct {
-	// ran is false when linting is switched off for the deployment, in which
-	// case no record is written: a row claiming "passed" for checks that never
-	// executed would be worse than no row.
+	// ran is false when lint did not run: switched off for the deployment, or
+	// the module uses the NONE preset. Then no record is written: a row
+	// claiming "passed" for checks that never executed would be worse than no
+	// row. So a NONE module's breaking result is not recorded either.
 	ran bool
 	// breakingRan is false when the check did not run: the server config or
 	// the module turns it off, no checker is wired, or the previous commit has
@@ -123,7 +125,13 @@ func (h *Handler) checkUploadLimits(files []*registryv1.File) error {
 // Returns InvalidArgument for an unknown dependency. A dangling edge makes the
 // graph claim a dependency that cannot be downloaded, which is worse than a
 // refused push.
-func (h *Handler) loadDeps(ctx context.Context, depCommitIDs []string) ([]*registryv1.File, []string, error) {
+//
+// A dependency in a private module needs read access for user. Without the
+// check, a push that named a private commit id compiled against its files.
+// A hidden commit gets the same error as a missing one, so the push does not
+// tell whether it exists. Public modules are not checked: anyone may read
+// them, and a push-only token has no read scope.
+func (h *Handler) loadDeps(ctx context.Context, user *identityv1.User, depCommitIDs []string) ([]*registryv1.File, []string, error) {
 	var files []*registryv1.File
 	var digests []string
 	// A diamond puts the same commit in the list twice. Writing it twice is
@@ -144,6 +152,15 @@ func (h *Handler) loadDeps(ctx context.Context, depCommitIDs []string) ([]*regis
 			h.logger.Error("failed to read a dependency commit", "error", err,
 				"procedure", "Upload", "dep_commit_id", id)
 			return nil, nil, connerr.FromDB(err)
+		}
+		if cmt.GetModule().GetVisibility() != registryv1.ModuleVisibility_MODULE_VISIBILITY_PUBLIC {
+			if err := h.authz.CheckReadAccess(ctx, user, []*registryv1.Module{cmt.GetModule()}); err != nil {
+				switch connect.CodeOf(err) {
+				case connect.CodeNotFound, connect.CodePermissionDenied:
+					return nil, nil, connerr.InvalidArgument("dependency commit not found: " + id)
+				}
+				return nil, nil, err
+			}
 		}
 		if len(cmt.GetDigest().GetValue()) == 0 {
 			return nil, nil, connerr.InvalidArgument("dependency commit has no digest: " + id)
@@ -244,7 +261,7 @@ func (h *Handler) Upload(ctx context.Context, req *registryv1.UploadRequest) ([]
 
 	// Resolved once for the push, before anything is written, so a bad
 	// reference costs nothing and the checks below can compile the imports.
-	depFiles, depDigests, err := h.loadDeps(ctx, depCommitIDs)
+	depFiles, depDigests, err := h.loadDeps(ctx, user, depCommitIDs)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "resolve dependency commits")
@@ -767,12 +784,16 @@ func (h *Handler) runProtoChecks(ctx context.Context, checksSpan trace.Span, fil
 		return result, connerr.Internal("failed to write buf.yaml")
 	}
 
-	if err := h.protoLinter.Lint(ctx, tmpDir, ownPaths...); err != nil {
-		checksSpan.RecordError(err)
-		checksSpan.SetStatus(codes.Error, "lint")
-		return result, connerr.InvalidArgument(err.Error())
+	// The NONE preset runs no lint. Then ran stays false, so no CI row claims
+	// that lint passed. The breaking check below still runs.
+	if lintPreset != "" {
+		if err := h.protoLinter.Lint(ctx, tmpDir, ownPaths...); err != nil {
+			checksSpan.RecordError(err)
+			checksSpan.SetStatus(codes.Error, "lint")
+			return result, connerr.InvalidArgument(err.Error())
+		}
+		result.ran = true
 	}
-	result.ran = true
 
 	// The predecessor needs a .proto file. A new module's seed commit holds only
 	// README.md, and buf fails on a module with no .proto files, so the first
@@ -860,7 +881,10 @@ func (h *Handler) prevDepFiles(ctx context.Context, prevCommitID string, depComm
 	if sameCommitIDs(prevIDs, depCommitIDs) {
 		return depFiles
 	}
-	files, _, err := h.loadDeps(ctx, prevIDs)
+	// The pusher must be able to read these too. If not, the fallback below
+	// uses this push's deps.
+	user, _ := ctx.Value(constants.ContextKeyUser).(*identityv1.User)
+	files, _, err := h.loadDeps(ctx, user, prevIDs)
 	if err != nil {
 		h.logger.Warn("failed to load the previous commit's dependencies, using this push's", "error", err,
 			"procedure", "Upload", "commit_id", prevCommitID)
@@ -981,16 +1005,22 @@ func generateBufYAML(m *registryv1.Module, registryHost string) []byte {
 	if registryHost != "" {
 		bsrName = registryHost + "/" + m.Name
 	}
-	out := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\nlint:\n  use:\n    - %s\n",
-		bsrName, lintPresetToRule(m.LintPreset))
+	out := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\n", bsrName)
+	if rule := lintPresetToRule(m.LintPreset); rule != "" {
+		out += "lint:\n  use:\n    - " + rule + "\n"
+	}
 	if m.BreakingEnabled {
 		out += "breaking:\n  use:\n    - FILE\n"
 	}
 	return []byte(out)
 }
 
+// lintPresetToRule gives the buf lint category for a preset. NONE gives "",
+// which means the push runs no lint.
 func lintPresetToRule(p registryv1.LintPreset) string {
 	switch p {
+	case registryv1.LintPreset_LINT_PRESET_NONE:
+		return ""
 	case registryv1.LintPreset_LINT_PRESET_BASIC:
 		return "BASIC"
 	case registryv1.LintPreset_LINT_PRESET_MINIMAL:
@@ -1007,7 +1037,10 @@ func lintPresetToRule(p registryv1.LintPreset) string {
 // ignore lists paths the breaking check skips.
 func ensureBufYAML(dir, lintPreset string, breakingEnabled bool, ignore []string) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "version: v2\nlint:\n  use:\n    - %s\n", lintPreset)
+	b.WriteString("version: v2\n")
+	if lintPreset != "" {
+		fmt.Fprintf(&b, "lint:\n  use:\n    - %s\n", lintPreset)
+	}
 	if breakingEnabled {
 		b.WriteString("breaking:\n  use:\n    - FILE\n")
 		if len(ignore) > 0 {

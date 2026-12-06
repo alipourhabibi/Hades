@@ -292,17 +292,17 @@ func (s *Server) resolveOAuthUser(ctx context.Context, pName, providerUID, email
 // generateOAuthUsername derives a free, non-reserved username for a new OAuth
 // account.
 //
-// The naive "<provider>_<uid>" form skips the reserved-name check that
-// Register applies and has no collision recovery, so a clash surfaces as an
-// opaque unique-violation from inside a transaction. Both are handled here.
+// The name is "<provider>-<uid>", with "-<n>" on a clash. It must pass the
+// same owner rule as Register: the name becomes a buf owner, and buf allows
+// no underscore there. A candidate that fails the rule is skipped.
 func (s *Server) generateOAuthUsername(ctx context.Context, pName, providerUID string) (string, error) {
-	base := strings.ToLower(fmt.Sprintf("%s_%s", pName, providerUID))
+	base := strings.ToLower(fmt.Sprintf("%s-%s", pName, providerUID))
 	for attempt := 0; attempt < 10; attempt++ {
 		candidate := base
 		if attempt > 0 {
-			candidate = fmt.Sprintf("%s_%d", base, attempt)
+			candidate = fmt.Sprintf("%s-%d", base, attempt)
 		}
-		if constants.IsReservedName(candidate) {
+		if constants.ValidateOwnerName(candidate) != nil || s.reservedOwners.Has(candidate) {
 			continue
 		}
 		_, err := s.userStorage.GetByUsername(ctx, candidate)

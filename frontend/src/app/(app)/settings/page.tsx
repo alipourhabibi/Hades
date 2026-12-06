@@ -11,7 +11,9 @@ import Badge from '@/components/ui/Badge';
 import { IconUser, IconShield, IconBell, IconAlert, IconCreditCard, IconCheck } from '@/components/icons';
 import { useAuthStore } from '@/stores/authStore';
 import { formatError } from '@/lib/connectError';
-import { rpcFetch } from '@/lib/rpc';
+import { client } from '@/lib/rpc';
+import { UserService } from '@/gen/api/identity/v1/user_pb';
+import { AuthenticationService } from '@/gen/api/auth/v1/auth_pb';
 
 const NOTIF_KEY = 'hades:notification-prefs';
 
@@ -54,7 +56,7 @@ export default function PageSettings() {
   const saveProfile = async () => {
     setProfileSaving(true); setProfileError(''); setProfileSuccess(false);
     try {
-      await rpcFetch('/hades.api.identity.v1.UserService/UpdateUser', { description: profileDesc, url: profileUrl });
+      await client(UserService).updateUser({ description: profileDesc, url: profileUrl });
       setProfileSuccess(true);
     } catch (e) { setProfileError(formatError(e)); } finally { setProfileSaving(false); }
   };
@@ -70,7 +72,7 @@ export default function PageSettings() {
     if (newPass !== confirmPass) { setPassError('New passwords do not match.'); return; }
     setPassLoading(true); setPassError(''); setPassSuccess(false);
     try {
-      await rpcFetch('/hades.api.auth.v1.AuthenticationService/ChangePassword', { oldPassword: oldPass, newPassword: newPass, revokeOtherSessions });
+      await client(AuthenticationService).changePassword({ oldPassword: oldPass, newPassword: newPass, revokeOtherSessions });
       setPassSuccess(true); setOldPass(''); setNewPass(''); setConfirmPass('');
     } catch (e) { setPassError(formatError(e)); } finally { setPassLoading(false); }
   };

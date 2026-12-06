@@ -19,6 +19,16 @@ server:
   # log, and these headers are trivially forged, so leave this empty unless
   # Hades sits behind a reverse proxy you control.
   trustedProxies: []
+  # User and organisation names nobody may take, so nobody can publish a fake
+  # module under a trusted owner. Register refuses them. CreateOrg refuses them
+  # unless the caller is in opa.superAdmins, which is how an operator makes the
+  # org. A name already taken stays with its holder, so set this before you
+  # open sign-up. Empty by default.
+  reservedOwnerNames: []
+  #   - bufbuild
+  #   - googleapis
+  #   - grpc
+  #   - envoyproxy
   # Listener timeouts. Empty values use the built-in defaults
   # (15s / 5m / 120s / 30s). There is deliberately no write timeout: the Go
   # module proxy streams SDK zips of unknown size.
@@ -163,9 +173,10 @@ totp:
 # WARNING: memory cache is per-process; see DEPLOYMENT.md for multi-pod notes.
 opa:
   bindingCacheTTL: 0s # 0s = backend-specific default (memory=10s, redis=60s)
-  # Subjects that bypass every policy check. Empty is the recommendation: the
+  # Usernames that bypass every policy check. Empty is the recommendation: the
   # bypass has no scoping and no distinct audit signal. It is read by the Rego
-  # policy as data.superadmins.
+  # policy as data.superadmins. A superadmin may also create an organisation
+  # with a name in server.reservedOwnerNames.
   superAdmins: []
 
 sdk:

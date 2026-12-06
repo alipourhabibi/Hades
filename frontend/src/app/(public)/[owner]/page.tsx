@@ -16,20 +16,20 @@ import {
   IconBox, IconUser, IconBuilding, IconGlobe, IconLock,
   IconGitCommit, IconClock, IconShield, IconLink, IconMail, IconGear, IconAlert,
 } from '@/components/icons';
-import { rpcFetch } from '@/lib/rpc';
+import { timestampDate } from '@bufbuild/protobuf/wkt';
+import { client } from '@/lib/rpc';
+import { UserService, type User } from '@/gen/api/identity/v1/user_pb';
+import { OrgService, type OrgMember } from '@/gen/api/identity/v1/org_pb';
+import { ModuleService, ModuleVisibility, type Module } from '@/gen/api/registry/v1/module_pb';
 import { isSignedIn } from '@/lib/auth';
 import { isNotFound, formatError } from '@/lib/connectError';
 
-interface User { id: string; username: string; email?: string; description?: string; url?: string; type?: number | string; createTime?: string; updateTime?: string; }
-interface OrgMember { user: { id: string; username: string }; role: string; }
-// ownerName and name are the two halves of a module path; name is the module alone.
-interface Module { id: string; name: string; ownerName: string; ownerId: string; visibility: number | string; description?: string; updateTime?: string; }
 
 const ORG_TABS = [{ id: 'overview', label: 'Overview' }, { id: 'modules', label: 'Modules' }, { id: 'members', label: 'Members' }];
 const USER_TABS = [{ id: 'modules', label: 'Modules' }, { id: 'orgs', label: 'Organizations' }, { id: 'activity', label: 'Activity' }];
 
-function isPublic(v: string | number | undefined): boolean {
-  return v === 'MODULE_VISIBILITY_PUBLIC' || v === 1;
+function isPublic(v: ModuleVisibility): boolean {
+  return v === ModuleVisibility.PUBLIC;
 }
 
 const ModuleList: React.FC<{ modules: Module[]; navigate: (path: string) => void }> = ({ modules, navigate }) => {
@@ -52,7 +52,7 @@ const ModuleList: React.FC<{ modules: Module[]; navigate: (path: string) => void
                   </div>
                   {mod.description && <div style={{ fontSize: 12, color: 'var(--c-fg-muted)', lineHeight: 1.4 }}>{mod.description}</div>}
                 </div>
-                {mod.updateTime && <div style={{ fontSize: 11, color: 'var(--c-fg-subtle)', flexShrink: 0 }}>{new Date(mod.updateTime).toLocaleDateString()}</div>}
+                {mod.updateTime && <div style={{ fontSize: 11, color: 'var(--c-fg-subtle)', flexShrink: 0 }}>{timestampDate(mod.updateTime).toLocaleDateString()}</div>}
               </div>
             </Card>
           );
@@ -99,9 +99,9 @@ function ProfileContent() {
 
   const handleSaveProfile = () => {
     setEditSaving(true); setEditError(null);
-    rpcFetch<{ user: User }>('/hades.api.identity.v1.UserService/UpdateUser', { description: editDescription, url: editUrl })
-      .then(res => { setUser(prev => prev ? { ...prev, ...res.user } : res.user); setEditOpen(false); })
-      .catch(e => setEditError(e.message))
+    client(UserService).updateUser({ description: editDescription, url: editUrl })
+      .then(res => { const u = res.user; if (u) setUser(prev => prev && { ...prev, description: u.description, url: u.url }); setEditOpen(false); })
+      .catch(e => setEditError(formatError(e)))
       .finally(() => setEditSaving(false));
   };
 
@@ -109,29 +109,30 @@ function ProfileContent() {
     if (!isSignedIn()) { router.replace('/login'); return; }
     if (!owner) return;
     setLoading(true); setError(null); setNotFound(false);
-    rpcFetch<{ user: User; moduleCount: number; organizations: User[] }>('/hades.api.identity.v1.UserService/GetUser', { username: owner })
+    client(UserService).getUser({ username: owner })
       .then(res => {
-        setIsOrg(false); setUser(res.user); setUserModuleCount(res.moduleCount || 0); setUserOrgs(res.organizations || []);
+        setIsOrg(false); setUser(res.user ?? null); setUserModuleCount(res.moduleCount); setUserOrgs(res.organizations);
         if (!searchParams.get('tab')) setTab('modules', true);
-        return rpcFetch<{ modules: Module[] }>('/hades.api.registry.v1.ModuleService/ListModules', { owner });
+        return client(ModuleService).listModules({ owner });
       })
-      .then(modRes => { setUserModules(modRes.modules || []); setLoading(false); })
+      .then(modRes => { setUserModules(modRes.modules); setLoading(false); })
       .catch(() => {
-        rpcFetch<{ org: User; moduleCount: number; memberCount: number }>('/hades.api.identity.v1.OrgService/GetOrg', { name: owner })
+        client(OrgService).getOrg({ name: owner })
           .then(orgRes => {
-            setIsOrg(true); setOrg(orgRes.org); setOrgModuleCount(orgRes.moduleCount || 0); setOrgMemberCount(orgRes.memberCount || 0);
+            setIsOrg(true); setOrg(orgRes.org ?? null); setOrgModuleCount(orgRes.moduleCount); setOrgMemberCount(orgRes.memberCount);
             if (!searchParams.get('tab')) setTab('overview', true);
             return Promise.all([
-              rpcFetch<{ modules: Module[] }>('/hades.api.registry.v1.ModuleService/ListModules', { owner }),
+              client(ModuleService).listModules({ owner }),
               // The member roster needs a credential, so an anonymous visitor
               // gets an empty list rather than a failed page. It used to be
               // readable without one, which made every organisation's roster
               // enumerable; the member count from GetOrg is still shown.
-              rpcFetch<{ members: OrgMember[] }>('/hades.api.identity.v1.OrgService/ListOrgMembers', { orgName: owner })
-                .catch(() => ({ members: [] as OrgMember[] })),
+              client(OrgService).listOrgMembers({ orgName: owner })
+                .then(r => r.members)
+                .catch((): OrgMember[] => []),
             ]);
           })
-          .then(([modRes, memRes]) => { setOrgModules(modRes.modules || []); setMembers(memRes.members || []); setLoading(false); })
+          .then(([modRes, memberList]) => { setOrgModules(modRes.modules); setMembers(memberList); setLoading(false); })
           .catch(e => {
             if (isNotFound(e)) setNotFound(true);
             else setError(formatError(e));
@@ -230,7 +231,7 @@ function ProfileContent() {
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 6 }}>
               {user.email && <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--c-fg-muted)' }}><IconMail size={12}/> {user.email}</div>}
               {user.url && <a href={user.url} target="_blank" rel="noopener noreferrer" style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--c-accent)', textDecoration: 'none' }}><IconLink size={12}/> {user.url}</a>}
-              {user.createTime && <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--c-fg-muted)' }}><IconClock size={12}/> Joined {new Date(user.createTime).toLocaleDateString()}</div>}
+              {user.createTime && <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--c-fg-muted)' }}><IconClock size={12}/> Joined {timestampDate(user.createTime).toLocaleDateString()}</div>}
             </div>
             <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginTop: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--c-fg-muted)' }}><IconBox size={14}/><strong style={{ color: 'var(--c-fg)' }}>{userModuleCount}</strong> module{userModuleCount !== 1 ? 's' : ''}</div>
@@ -279,7 +280,7 @@ function ProfileContent() {
                         <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, color: 'var(--c-accent)', cursor: 'pointer' }} onClick={() => router.push(`/${mod.ownerName}/${mod.name}`)}>
                           {mod.ownerName}/{mod.name}
                         </span>
-                        {mod.updateTime && <span style={{ fontSize: 11, color: 'var(--c-fg-subtle)' }}>{new Date(mod.updateTime).toLocaleDateString()}</span>}
+                        {mod.updateTime && <span style={{ fontSize: 11, color: 'var(--c-fg-subtle)' }}>{timestampDate(mod.updateTime).toLocaleDateString()}</span>}
                       </div>
                     </div>
                   );

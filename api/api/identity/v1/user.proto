@@ -125,10 +125,15 @@ message ListUsersResponse {
 // Only the caller's own account can be updated via this RPC.
 message UpdateUserRequest {
   // New description. Both fields are written on every call, so passing an empty
-  // string clears the stored value rather than leaving it unchanged.
-  string description = 1;
-  // New URL. Cleared by an empty string, as with description.
-  string url = 2;
+  // string clears the stored value rather than leaving it unchanged. At most
+  // 350 characters, the limit buf puts on an owner description.
+  string description = 1 [(buf.validate.field).string.max_len = 350];
+  // New URL. Cleared by an empty string, as with description. Otherwise it
+  // must be an absolute URI, as buf requires of an owner url.
+  string url = 2 [
+    (buf.validate.field).string.uri = true,
+    (buf.validate.field).ignore = IGNORE_IF_UNPOPULATED
+  ];
 }
 
 // UpdateUserResponse carries the updated user record.

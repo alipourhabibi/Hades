@@ -28,7 +28,8 @@ type OPAConfig struct {
 	// existed and could never fire, so granting the role looked like granting
 	// access and granted none.
 	//
-	// Entries are subject identifiers as the policy sees them (user IDs).
+	// Entries are subjects as the policy sees them: usernames. Every policy
+	// check sends the caller's username as the subject.
 	// Leave empty to have no superadmin, which is the default and the
 	// recommendation: the escape hatch has no scoping and no audit distinction.
 	SuperAdmins []string `json:"superAdmins" yaml:"superAdmins"`

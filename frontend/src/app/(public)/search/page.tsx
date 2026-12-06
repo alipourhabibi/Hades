@@ -8,12 +8,12 @@ import EmptyState from '@/components/ui/EmptyState';
 import Input from '@/components/ui/Input';
 import PageHeader from '@/components/ui/PageHeader';
 import { IconSearch, IconBox, IconGlobe, IconLock, IconUser, IconBuilding } from '@/components/icons';
-import { rpcFetch } from '@/lib/rpc';
-
-// ownerName and name are the two halves of a module path; name is the module alone.
-interface Module { id: string; name: string; ownerName: string; ownerId: string; visibility: string | number; description?: string; updateTime?: string; }
-interface UserResult { id: string; username: string; description?: string; email?: string; }
-interface OrgResult { id: string; username: string; description?: string; }
+import { isSignedIn } from '@/lib/auth';
+import { formatError } from '@/lib/connectError';
+import { client } from '@/lib/rpc';
+import { ModuleService, ModuleVisibility, type Module } from '@/gen/api/registry/v1/module_pb';
+import { UserService, type User } from '@/gen/api/identity/v1/user_pb';
+import { OrgService } from '@/gen/api/identity/v1/org_pb';
 
 type TypeFilter = 'all' | 'modules' | 'users' | 'orgs';
 type VisibilityFilter = 'all' | 'public' | 'private';
@@ -31,8 +31,8 @@ const VIS_FILTERS: { id: VisibilityFilter; label: string }[] = [
   { id: 'private', label: 'Private' },
 ];
 
-function isPublic(v: string | number): boolean {
-  return v === 'MODULE_VISIBILITY_PUBLIC' || v === 1;
+function isPublic(v: ModuleVisibility): boolean {
+  return v === ModuleVisibility.PUBLIC;
 }
 
 function SearchContent() {
@@ -43,8 +43,8 @@ function SearchContent() {
   const typeFilter = (searchParams.get('type') as TypeFilter) ?? 'all';
   const visFilter = (searchParams.get('vis') as VisibilityFilter) ?? 'all';
   const [modules, setModules] = useState<Module[]>([]);
-  const [users, setUsers] = useState<UserResult[]>([]);
-  const [orgs, setOrgs] = useState<OrgResult[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [orgs, setOrgs] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
@@ -60,16 +60,19 @@ function SearchContent() {
     setLoading(true); setError(null); setSearched(true);
     const trimmed = q.trim();
     Promise.all([
-      rpcFetch<{ modules: Module[] }>('/hades.api.registry.v1.ModuleService/ListModules', trimmed ? { owner: trimmed } : {}),
-      rpcFetch<{ users: UserResult[] }>('/hades.api.identity.v1.UserService/ListUsers', { query: trimmed }),
-      rpcFetch<{ organizations: OrgResult[] }>('/hades.api.identity.v1.OrgService/ListOrganizations', { query: trimmed }),
+      // The server matches part of "owner/name". It refuses more than 65
+      // characters, and no module name is that long.
+      client(ModuleService).listModules({ query: trimmed.slice(0, 65) }),
+      // ListUsers needs a session. Signed out, skip it so modules and orgs still show.
+      isSignedIn() ? client(UserService).listUsers({ query: trimmed }).then(r => r.users) : Promise.resolve([]),
+      client(OrgService).listOrganizations({ query: trimmed }),
     ])
-      .then(([modRes, userRes, orgRes]) => {
-        setModules(modRes.modules || []);
-        setUsers(userRes.users || []);
-        setOrgs(orgRes.organizations || []);
+      .then(([modRes, userList, orgRes]) => {
+        setModules(modRes.modules);
+        setUsers(userList);
+        setOrgs(orgRes.organizations);
       })
-      .catch(e => setError(e.message))
+      .catch(e => setError(formatError(e)))
       .finally(() => setLoading(false));
   }, []);
 

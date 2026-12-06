@@ -17,6 +17,15 @@ type Graph struct {
 	Edges   []commitdep.Edge
 }
 
+// ToGetGraphResponsePB builds the GetGraph reply.
+func ToGetGraphResponsePB(in *Graph) (*modulev1.GetGraphResponse, error) {
+	graph, err := ToBufGraphPB(in)
+	if err != nil {
+		return nil, err
+	}
+	return &modulev1.GetGraphResponse{Graph: graph}, nil
+}
+
 // ToBufGraphPB converts a dependency graph to the buf.build wire type.
 //
 // The edges are the point. buf builds its DAG from Graph.edges and calls

@@ -8,6 +8,7 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/sqlutil"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/txkeys"
 	"github.com/alipourhabibi/Hades/utils/connerr"
 	"github.com/jackc/pgx/v5"
@@ -267,7 +268,7 @@ const visibilityPredicate = `(
 )`
 
 // ListVisibleModules implements module.Storage.
-func (m *ModuleStorage) ListVisibleModules(ctx context.Context, ownerUsername, subject, subjectID string, limit, offset int) ([]*registryv1.Module, error) {
+func (m *ModuleStorage) ListVisibleModules(ctx context.Context, ownerUsername, query, subject, subjectID string, limit, offset int) ([]*registryv1.Module, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -277,19 +278,18 @@ func (m *ModuleStorage) ListVisibleModules(ctx context.Context, ownerUsername, s
 
 	predicate := strings.NewReplacer("$SUBJECT_ID", "$1", "$SUBJECT", "$2").Replace(visibilityPredicate)
 
-	var query string
-	args := []interface{}{subjectID, subject}
-	if ownerUsername == "" {
-		query = moduleSelectColumns + " WHERE " + predicate + " ORDER BY modules.create_time DESC LIMIT $3 OFFSET $4"
-		args = append(args, limit, offset)
-	} else {
-		query = moduleSelectColumns + `
-WHERE owner.username = $3 AND ` + predicate + `
-ORDER BY modules.create_time DESC LIMIT $4 OFFSET $5`
-		args = append(args, ownerUsername, limit, offset)
-	}
+	// Names are lowercase and the caller lowercases the query, so plain LIKE
+	// matches the same rows as SQLite. A leading "%" cannot use an index.
+	// shortcut: full scan of the visible rows per query; add a pg_trgm index
+	// when ListModules with a query gets slow.
+	stmt := moduleSelectColumns + `
+WHERE ` + predicate + `
+  AND ($3 = '' OR (owner.username || '/' || modules.name) LIKE '%' || $4 || '%' ESCAPE '\')
+  AND ($5 = '' OR owner.username = $5)
+ORDER BY modules.create_time DESC LIMIT $6 OFFSET $7`
+	args := []interface{}{subjectID, subject, query, sqlutil.LikePrefix(query), ownerUsername, limit, offset}
 
-	rows, err := m.q(ctx).Query(ctx, query, args...)
+	rows, err := m.q(ctx).Query(ctx, stmt, args...)
 	if err != nil {
 		return nil, err
 	}

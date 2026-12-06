@@ -12,7 +12,7 @@ import (
 // ToCommitPB converts an internal Commit to the buf.build wire type.
 //
 // Every id goes through bufid. All four of them: Commit.id used to be the only
-// one converted, and the other three went out hyphenated, which is E2E-036.
+// one converted, and the other three went out hyphenated.
 func ToCommitPB(in *registryv1.Commit) (*modulev1.Commit, error) {
 	id, err := bufid.TrimRequired(in.GetId())
 	if err != nil {
@@ -46,6 +46,70 @@ func ToCommitPB(in *registryv1.Commit) (*modulev1.Commit, error) {
 		CreatedByUserId:  createdBy,
 		SourceControlUrl: in.GetSourceControlUrl(),
 	}, nil
+}
+
+// CommitRef is one GetCommits resource ref, as buf sent it. Exactly one field
+// is set. The ids may be hyphenated or not.
+type CommitRef struct {
+	CommitID   string
+	ModuleID   string
+	ModuleName string // owner/name
+}
+
+// ToGetCommitsResponsePB pairs each ref with its commit from found and builds
+// the reply, in request order.
+//
+// Order and count are part of the contract. buf checks it got one commit per
+// ref and then reads them by position. So a ref with no commit is NotFound,
+// never a shorter list: a short list that happened to line up would pair a
+// commit with the wrong ref.
+func ToGetCommitsResponsePB(refs []CommitRef, found []*registryv1.Commit) (*modulev1.GetCommitsResponse, error) {
+	byCommitID := make(map[string]*registryv1.Commit, len(found))
+	byModuleID := make(map[string]*registryv1.Commit, len(found))
+	byModuleName := make(map[string]*registryv1.Commit, len(found))
+	for _, c := range found {
+		byCommitID[bufid.Trim(c.GetId())] = c
+		byModuleID[bufid.Trim(c.GetModuleId())] = c
+		if m := c.GetModule(); m.GetName() != "" {
+			byModuleName[m.GetOwnerName()+"/"+m.GetName()] = c
+		}
+	}
+
+	ordered := make([]*registryv1.Commit, 0, len(refs))
+	for i, r := range refs {
+		var c *registryv1.Commit
+		switch {
+		case r.CommitID != "":
+			c = byCommitID[bufid.Trim(r.CommitID)]
+		case r.ModuleID != "":
+			c = byModuleID[bufid.Trim(r.ModuleID)]
+		default:
+			c = byModuleName[r.ModuleName]
+		}
+		if c == nil {
+			return nil, connerr.NotFound(fmt.Sprintf("no commit for resource_refs[%d]", i))
+		}
+		ordered = append(ordered, c)
+	}
+
+	commits, err := toCommitsPB(ordered)
+	if err != nil {
+		return nil, err
+	}
+	return &modulev1.GetCommitsResponse{Commits: commits}, nil
+}
+
+// toCommitsPB converts a list of commits, keeping the order.
+func toCommitsPB(in []*registryv1.Commit) ([]*modulev1.Commit, error) {
+	out := make([]*modulev1.Commit, 0, len(in))
+	for _, c := range in {
+		cmt, err := ToCommitPB(c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cmt)
+	}
+	return out, nil
 }
 
 // b5DigestLen is the length of a b5 digest in bytes. A hex rendering of one is

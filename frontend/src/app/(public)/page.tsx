@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Suspense } from 'react';
 import Avatar from '@/components/ui/Avatar';
@@ -11,28 +11,14 @@ import PageHeader from '@/components/ui/PageHeader';
 import Section from '@/components/ui/Section';
 import { IconBox, IconSearch, IconGitCommit, IconGlobe, IconLock, IconPlus, IconCode, IconStar, IconPackage } from '@/components/icons';
 import { addRecentModule, getUsername } from '@/lib/auth';
-import { rpcFetch } from '@/lib/rpc';
+import { timestampDate } from '@bufbuild/protobuf/wkt';
+import { formatError } from '@/lib/connectError';
+import { client } from '@/lib/rpc';
+import { ModuleService, ModuleVisibility, type Module } from '@/gen/api/registry/v1/module_pb';
 import { useWizardStore } from '@/stores/wizardStore';
 
-interface Module {
-  id: string;
-  name: string;
-  ownerId: string;
-  visibility: string | number;
-  description: string;
-  defaultBranch: string;
-  createTime?: string;
-  updateTime?: string;
-  /** Owner username. `name` is the module alone; these are the two halves of a module path. */
-  ownerName: string;
-}
-
-function isPublic(v: string | number): boolean {
-  return v === 'MODULE_VISIBILITY_PUBLIC' || v === 1;
-}
-
-function isPrivate(v: string | number): boolean {
-  return v === 'MODULE_VISIBILITY_PRIVATE' || v === 2;
+function isPublic(v: ModuleVisibility): boolean {
+  return v === ModuleVisibility.PUBLIC;
 }
 
 type Tab = 'mine' | 'browse';
@@ -74,7 +60,7 @@ function ModuleList({ modules, onModuleClick }: { modules: Module[]; onModuleCli
                   <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><IconGitCommit size={11}/>{mod.defaultBranch}</span>
                 )}
                 {mod.updateTime && (
-                  <span style={{ marginLeft: 'auto' }}>Updated {new Date(mod.updateTime).toLocaleDateString()}</span>
+                  <span style={{ marginLeft: 'auto' }}>Updated {timestampDate(mod.updateTime).toLocaleDateString()}</span>
                 )}
               </div>
             </div>
@@ -106,39 +92,45 @@ function HomeContent() {
   const [browseLoading, setBrowseLoading] = useState(false);
   const [browseLoadingMore, setBrowseLoadingMore] = useState(false);
   const [browseSearch, setBrowseSearch] = useState('');
+  // browseQuery is the search text sent to the server, set after the user stops typing.
+  const [browseQuery, setBrowseQuery] = useState('');
+  const browseQueryRef = useRef('');
 
   const [error, setError] = useState<string | null>(null);
 
   const fetchMyModules = useCallback((pageToken: string, append: boolean) => {
     if (!currentUser) return;
     if (append) setMyLoadingMore(true); else setMyLoading(true);
-    rpcFetch<{ modules: Module[]; nextPageToken?: string }>(
-      '/hades.api.registry.v1.ModuleService/ListModules',
-      { owner: currentUser, pageToken }
-    )
+    client(ModuleService).listModules({ owner: currentUser, pageToken })
       .then(res => {
-        const mods = res.modules || [];
-        setMyModules(prev => append ? [...prev, ...mods] : mods);
-        setMyNextToken(res.nextPageToken || '');
+        setMyModules(prev => append ? [...prev, ...res.modules] : res.modules);
+        setMyNextToken(res.nextPageToken);
       })
-      .catch(e => setError(e.message))
+      .catch(e => setError(formatError(e)))
       .finally(() => { if (append) setMyLoadingMore(false); else setMyLoading(false); });
   }, [currentUser]);
 
   const fetchBrowseModules = useCallback((pageToken: string, append: boolean) => {
-    if (append) setBrowseLoadingMore(true); else setBrowseLoading(true);
-    rpcFetch<{ modules: Module[]; nextPageToken?: string }>(
-      '/hades.api.registry.v1.ModuleService/ListModules',
-      { pageToken }
-    )
+    if (append) setBrowseLoadingMore(true); else { setBrowseLoading(true); setBrowseLoadingMore(false); setBrowseNextToken(''); }
+    browseQueryRef.current = browseQuery;
+    // A reply for a query the user has already changed is dropped. The page
+    // token is an offset for one query, so an old one must not be reused.
+    const current = () => browseQueryRef.current === browseQuery;
+    client(ModuleService).listModules({ pageToken, query: browseQuery })
       .then(res => {
-        const mods = res.modules || [];
-        setBrowseModules(prev => append ? [...prev, ...mods] : mods);
-        setBrowseNextToken(res.nextPageToken || '');
+        if (!current()) return;
+        setBrowseModules(prev => append ? [...prev, ...res.modules] : res.modules);
+        setBrowseNextToken(res.nextPageToken);
       })
-      .catch(e => setError(e.message))
-      .finally(() => { if (append) setBrowseLoadingMore(false); else setBrowseLoading(false); });
-  }, []);
+      .catch(e => { if (current()) setError(formatError(e)); })
+      .finally(() => { if (!current()) return; if (append) setBrowseLoadingMore(false); else setBrowseLoading(false); });
+  }, [browseQuery]);
+
+  useEffect(() => {
+    // The server refuses a query over 65 characters.
+    const t = setTimeout(() => setBrowseQuery(browseSearch.trim().slice(0, 65)), 300);
+    return () => clearTimeout(t);
+  }, [browseSearch]);
 
   useEffect(() => {
     if (tab === 'mine' && currentUser) fetchMyModules('', false);
@@ -152,14 +144,6 @@ function HomeContent() {
     router.push(`/${owner}/${modName}`);
   };
 
-  // Searches "owner/module", which is what the user sees and types. name is
-  // the module alone now, so matching on it would stop finding a module by its
-  // owner.
-  const browsFiltered = browseModules.filter(mod =>
-    !browseSearch ||
-    `${mod.ownerName}/${mod.name}`.toLowerCase().includes(browseSearch.toLowerCase()) ||
-    (mod.description || '').toLowerCase().includes(browseSearch.toLowerCase())
-  );
 
   const tabs: { id: Tab; label: string }[] = currentUser
     ? [{ id: 'mine', label: 'My Modules' }, { id: 'browse', label: 'Browse' }]
@@ -232,7 +216,7 @@ function HomeContent() {
             </div>
             {browseLoading ? (
               <div className="status-loading">Loading modules…</div>
-            ) : browsFiltered.length === 0 ? (
+            ) : browseModules.length === 0 ? (
               <EmptyState
                 icon={<IconBox size={32}/>}
                 title="No modules found"
@@ -240,8 +224,8 @@ function HomeContent() {
               />
             ) : (
               <>
-                <ModuleList modules={browsFiltered} onModuleClick={handleModuleClick}/>
-                {browseNextToken && !browseSearch && (
+                <ModuleList modules={browseModules} onModuleClick={handleModuleClick}/>
+                {browseNextToken && (
                   <div style={{ marginTop: 12, textAlign: 'center' }}>
                     <Btn variant="ghost" size="sm" onClick={() => fetchBrowseModules(browseNextToken, true)} disabled={browseLoadingMore}>
                       {browseLoadingMore ? 'Loading…' : 'Load more'}

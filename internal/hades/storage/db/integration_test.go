@@ -204,12 +204,12 @@ func TestModuleVisibilityFilterAcrossBackends(t *testing.T) {
 		mustModule(t, store, "private", alice.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE)
 		mustModule(t, store, "private", bob.Id, registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE)
 
-		anon, err := store.Module().ListVisibleModules(ctx, "", "", "", 50, 0)
+		anon, err := store.Module().ListVisibleModules(ctx, "", "", "", "", 50, 0)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"alice/public"}, moduleNames(anon),
 			"an anonymous caller sees public modules only")
 
-		owned, err := store.Module().ListVisibleModules(ctx, "", "alice", alice.Id, 50, 0)
+		owned, err := store.Module().ListVisibleModules(ctx, "", "", "alice", alice.Id, 50, 0)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"alice/public", "alice/private"}, moduleNames(owned))
 		assert.NotContains(t, moduleNames(owned), "bob/private")

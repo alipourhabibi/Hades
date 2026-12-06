@@ -19,6 +19,9 @@
 set -e
 
 DOMAIN="${HADES_DOMAIN:-localhost}"
+# The host buf talks to, the one the protos/*/buf.yaml module names use. It is
+# not where grpcurl connects, so the netrc entry must name this host.
+REGISTRY="${HADES_REGISTRY:-example.com}"
 PORT="${HADES_PORT:-50051}"
 PLAINTEXT="${HADES_PLAINTEXT:-true}"
 GRPC_SERVER="$DOMAIN:$PORT"
@@ -150,8 +153,8 @@ fi
 
 grpcurl "${GRPCURL_FLAGS[@]}" -H "Authorization: Bearer $GOOGLE_SESSION" -d "$(create_module_request)" "$GRPC_SERVER" "$MODULE_SERVICE.CreateModuleByName"
 
-update_netrc "$DOMAIN" "googleapis" "$GOOGLE_TOKEN"
+update_netrc "$REGISTRY" "googleapis" "$GOOGLE_TOKEN"
 cd protos/googleapis && buf push; cd -
 
-update_netrc "$DOMAIN" "someuser" "$USER_TOKEN"
+update_netrc "$REGISTRY" "someuser" "$USER_TOKEN"
 cd protos/simpleproject && buf dep update && cd -

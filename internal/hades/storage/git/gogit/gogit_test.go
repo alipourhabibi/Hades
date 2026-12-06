@@ -11,6 +11,7 @@ import (
 
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git/gogit"
+	"github.com/alipourhabibi/Hades/internal/hades/testsupport"
 )
 
 func newTestStorage(t *testing.T) (*gogit.GoGitStorage, string) {
@@ -46,7 +47,7 @@ func TestCreateAndGetFile(t *testing.T) {
 		t.Fatal("expected non-empty commit SHA")
 	}
 
-	content, _, err := s.GetFile(ctx, "owner/repo", "main", "hello.proto")
+	content, _, err := s.GetFile(ctx, "owner/repo", "main", "hello.proto", 0)
 	if err != nil {
 		t.Fatalf("GetFile: %v", err)
 	}
@@ -60,7 +61,7 @@ func TestGetFile_NotFound(t *testing.T) {
 	ctx := context.Background()
 
 	_ = s.CreateRepository(ctx, "owner/repo", "main")
-	_, _, err := s.GetFile(ctx, "owner/repo", "main", "missing.proto")
+	_, _, err := s.GetFile(ctx, "owner/repo", "main", "missing.proto", 0)
 	if !errors.Is(err, git.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
@@ -86,13 +87,19 @@ func TestListFiles(t *testing.T) {
 		t.Fatalf("PutFiles: %v", err)
 	}
 
-	files, err := s.ListFiles(ctx, "owner/repo", "main")
+	files, err := s.ListFiles(ctx, "owner/repo", "main", "")
 	if err != nil {
 		t.Fatalf("ListFiles: %v", err)
 	}
 	if len(files) != 2 {
 		t.Fatalf("ListFiles: got %d files, want 2", len(files))
 	}
+}
+
+// The whole-commit reads. The live gitaly test runs the same check.
+func TestCommitReads(t *testing.T) {
+	s, _ := newTestStorage(t)
+	testsupport.CheckCommitReads(t, s)
 }
 
 func TestListBlobs(t *testing.T) {
@@ -229,7 +236,7 @@ func TestPutFilesDeletesPathsNotInTheNewSet(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	files, err := s.ListFiles(ctx, "owner/repo", "main")
+	files, err := s.ListFiles(ctx, "owner/repo", "main", "")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"keep.proto"}, files,
 		"a path in ExistingPaths and absent from Files must be deleted")
@@ -262,7 +269,7 @@ func TestPutFilesLeavesUnlistedPathsAlone(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	files, err := s.ListFiles(ctx, "owner/repo", "main")
+	files, err := s.ListFiles(ctx, "owner/repo", "main", "")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"b.proto", "buf.yaml"}, files)
 }
@@ -299,7 +306,7 @@ func TestPutFilesRefusesAStaleExpectedHead(t *testing.T) {
 	})
 	require.ErrorIs(t, err, git.ErrRefMoved, "the second writer must be refused, not silently discard the first")
 
-	files, err := s.ListFiles(ctx, "owner/repo", "main")
+	files, err := s.ListFiles(ctx, "owner/repo", "main", "")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"a.proto", "b.proto"}, files,
 		"the first writer's work must still be there")

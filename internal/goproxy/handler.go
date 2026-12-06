@@ -594,6 +594,28 @@ func (h *Handler) handleZip(w http.ResponseWriter, r *http.Request, mod *registr
 		}
 	}
 
+	// Some backends read many files in one call. On gitaly that is one stream
+	// for the zip, not one call per file. A failure leaves the zip unclosed,
+	// the same as the loop below.
+	if fr, ok := h.backend.(sdkstorage.FileReader); ok {
+		err := fr.ReadFiles(ctx, s3Prefix, paths, func(p string, content []byte) error {
+			entry, err := zw.Create(dirPrefix + p)
+			if err != nil {
+				return err
+			}
+			_, err = entry.Write(content)
+			return err
+		})
+		if err != nil {
+			h.logger.Error("goproxy: read SDK files", "err", err)
+			return
+		}
+		if err := zw.Close(); err != nil {
+			h.logger.Error("goproxy: close zip", "err", err)
+		}
+		return
+	}
+
 	for _, p := range paths {
 		if err := h.streamIntoZip(ctx, zw, s3Prefix+"/"+p, dirPrefix+p); err != nil {
 			// The response body is already partially written, so the status is

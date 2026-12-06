@@ -139,7 +139,7 @@ func (s *SQLiteUserStorage) List(ctx context.Context, query string, limit, offse
 		 FROM users
 		 WHERE type = 2
 		   AND (? = '' OR username LIKE '%' || ? || '%' ESCAPE '\')
-		 ORDER BY username LIMIT ? OFFSET ?`,
+		 ORDER BY username LIMIT ?+0 OFFSET ?`,
 		query, sqlutil.LikePrefix(query), limit, offset)
 	if err != nil {
 		return nil, err

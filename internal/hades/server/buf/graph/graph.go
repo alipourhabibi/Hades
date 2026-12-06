@@ -12,9 +12,8 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/internal/buf/dto"
 	"github.com/alipourhabibi/Hades/internal/hades/server"
+	"github.com/alipourhabibi/Hades/internal/hades/server/buf/bufref"
 	commit "github.com/alipourhabibi/Hades/internal/hades/server/commit"
-	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
-	"github.com/alipourhabibi/Hades/utils/connerr"
 	"github.com/alipourhabibi/Hades/utils/log"
 )
 
@@ -24,26 +23,21 @@ type graphProvider interface {
 	GetGraph(ctx context.Context, commitIDs []string, moduleRefs []*registryv1.ModuleRef) (*commit.Graph, error)
 }
 
-// resourceResolver resolves a resource UUID to its type.
-type resourceResolver interface {
-	ResolveType(ctx context.Context, id string) (resource.ResourceType, error)
-}
-
 // Server is the buf.build protocol adapter for the graph query.
 // All business logic lives in graph.Handler (own handler).
 type Server struct {
 	modulev1connect.UnimplementedGraphServiceHandler
 
-	handler  graphProvider
-	resolver resourceResolver
-	logger   *log.LoggerWrapper
+	handler graphProvider
+	refs    *bufref.Resolver
+	logger  *log.LoggerWrapper
 }
 
 func NewServer(deps *server.Dependencies) *Server {
 	return &Server{
-		logger:   deps.Logger,
-		handler:  commit.NewHandler(deps),
-		resolver: deps.ResourceDB,
+		logger:  deps.Logger,
+		handler: commit.NewHandler(deps),
+		refs:    bufref.NewFromDeps(deps),
 	}
 }
 
@@ -51,31 +45,17 @@ func (s *Server) GetGraph(ctx context.Context, req *connect.Request[modulev1.Get
 	var commitIDs []string
 	var moduleRefs []*registryv1.ModuleRef
 
+	// buf names every node by owner/module and its commit id in ref, so the
+	// ref has to be read: the head is the wrong commit for a pinned dep.
 	for _, r := range req.Msg.ResourceRefs {
-		if r.GetId() != "" {
-			rt, err := s.resolver.ResolveType(ctx, r.GetId())
-			if err != nil {
-				// Translated rather than returned raw. The error interceptor
-				// flattens anything that is not already a connect error to
-				// Internal, so an unregistered id surfaced as a 500 and a
-				// database failure surfaced as whatever the driver produced.
-				return nil, connerr.FromDB(err)
-			}
-			switch rt {
-			case resource.ResourceTypeCommit:
-				commitIDs = append(commitIDs, r.GetId())
-			case resource.ResourceTypeModule:
-				moduleRefs = append(moduleRefs, &registryv1.ModuleRef{Id: r.GetId()})
-			case resource.ResourceTypeLabel:
-				return nil, connerr.Unimplemented("label refs are not yet supported in GetGraph")
-			default:
-				return nil, connerr.Unimplemented("unknown resource type for id: " + r.GetId())
-			}
+		t, err := s.refs.Resolve(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		if t.CommitID != "" {
+			commitIDs = append(commitIDs, t.CommitID)
 		} else {
-			moduleRefs = append(moduleRefs, &registryv1.ModuleRef{
-				Owner:  r.GetName().GetOwner(),
-				Module: r.GetName().GetModule(),
-			})
+			moduleRefs = append(moduleRefs, t.Module)
 		}
 	}
 
@@ -84,12 +64,9 @@ func (s *Server) GetGraph(ctx context.Context, req *connect.Request[modulev1.Get
 		return nil, err
 	}
 
-	graph, err := dto.ToBufGraphPB(&dto.Graph{Commits: result.Commits, Edges: result.Edges})
+	resp, err := dto.ToGetGraphResponsePB(&dto.Graph{Commits: result.Commits, Edges: result.Edges})
 	if err != nil {
 		return nil, err
 	}
-
-	return &connect.Response[modulev1.GetGraphResponse]{
-		Msg: &modulev1.GetGraphResponse{Graph: graph},
-	}, nil
+	return connect.NewResponse(resp), nil
 }

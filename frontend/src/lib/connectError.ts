@@ -1,7 +1,7 @@
 import { ConnectError, Code } from '@connectrpc/connect';
 
 export function formatError(err: unknown): string {
-  if (err instanceof ConnectError) return err.message;
+  if (err instanceof ConnectError) return err.rawMessage;
   if (err instanceof Error) return err.message;
   return String(err);
 }

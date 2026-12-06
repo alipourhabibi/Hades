@@ -3,7 +3,8 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuthStore } from '@/stores/authStore';
-import { rpcFetch } from '@/lib/rpc';
+import { client } from '@/lib/rpc';
+import { AuthenticationService } from '@/gen/api/auth/v1/auth_pb';
 import { formatError } from '@/lib/connectError';
 import Card from '@/components/ui/Card';
 import Input from '@/components/ui/Input';
@@ -48,9 +49,9 @@ export default function PageSignup() {
     if (!agreed) { setError('Please agree to the terms.'); return; }
     setError(''); setLoading(true);
     try {
-      await rpcFetch('/hades.api.auth.v1.AuthenticationService/Register', { username, email, password });
+      await client(AuthenticationService).register({ username, email, password });
       try {
-        const data = await rpcFetch<{ token: string }>('/hades.api.auth.v1.AuthenticationService/Login', { username, password });
+        const data = await client(AuthenticationService).login({ username, password });
         if (data.token) { await setAuth(data.token, username); router.push('/'); return; }
       } catch { /* login after register failed, redirect to login page */ }
       router.push('/login');

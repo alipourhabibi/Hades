@@ -64,8 +64,12 @@ func ValidateRepoPath(repoPath string) error {
 // reads its files, merges, and writes. Without a compare-and-swap on the ref,
 // two overlapping pushes each compute a tree from the same parent and the
 // second silently discards the first, with both calls returning success and a
-// valid database row for each. See docs2/adr/007.
+// valid database row for each. See docs/adr/007.
 var ErrRefMoved = errors.New("git: branch moved since it was read")
+
+// ErrTooLarge is returned by GetFile when the file is bigger than the
+// caller's maxSize. The file is not read into memory.
+var ErrTooLarge = errors.New("git: file is larger than the limit")
 
 // TreeEntry represents one immediate child of a directory in the repository tree.
 type TreeEntry struct {
@@ -194,10 +198,20 @@ type Storage interface {
 
 	// GetFile returns the raw bytes of the file at filePath for the given ref.
 	// Returns ErrNotFound when the path or ref does not exist.
-	GetFile(ctx context.Context, repoPath, ref, filePath string) ([]byte, int64, error)
+	// maxSize > 0 refuses a bigger file with ErrTooLarge before reading it;
+	// 0 means no limit.
+	GetFile(ctx context.Context, repoPath, ref, filePath string, maxSize int64) ([]byte, int64, error)
 
-	// ListFiles returns all file paths in the repository at the given ref.
-	ListFiles(ctx context.Context, repoPath, ref string) ([]string, error)
+	// ReadFiles reads each path at ref and calls fn once per path, in order.
+	// A missing path, a directory or a submodule is ErrNotFound. Only one file
+	// is held in memory at a time. An error from fn stops the read and is
+	// returned.
+	ReadFiles(ctx context.Context, repoPath, ref string, paths []string, fn func(path string, content []byte) error) error
+
+	// ListFiles returns the file paths at ref under dir, as paths from the
+	// repository root. An empty dir lists the whole repository. A dir that
+	// is not in the tree is ErrNotFound.
+	ListFiles(ctx context.Context, repoPath, ref, dir string) ([]string, error)
 
 	// ListBlobs returns all files with their content at the given commitHash.
 	ListBlobs(ctx context.Context, repoPath, commitHash string) ([]*File, error)

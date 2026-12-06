@@ -145,7 +145,7 @@ func (s *SQLiteAPITokenStorage) ListByUserID(ctx context.Context, userID string,
 	}
 	rows, err := s.q(ctx).QueryContext(ctx,
 		// Revoked tokens are included; see the PostgreSQL implementation.
-		`SELECT `+sqliteAPITokenCols+` FROM api_tokens WHERE user_id = ? ORDER BY create_time DESC LIMIT ? OFFSET ?`,
+		`SELECT `+sqliteAPITokenCols+` FROM api_tokens WHERE user_id = ? ORDER BY create_time DESC LIMIT ?+0 OFFSET ?`,
 		userID, limit, offset)
 	if err != nil {
 		return nil, err

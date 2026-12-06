@@ -25,6 +25,7 @@ import (
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/totpsecret"
 )
 
 // Backend-parity tests.
@@ -522,15 +523,50 @@ func TestListVisibleModulesHonoursBindings(t *testing.T) {
 		require.NoError(t, bindings.Create(ctx, "carol", "reader", "alice/*"))
 		require.NoError(t, bindings.Create(ctx, "dave", "reader", "alice/private"))
 
-		carol, err := store.Module().ListVisibleModules(ctx, "", "carol", "", 50, 0)
+		carol, err := store.Module().ListVisibleModules(ctx, "", "", "carol", "", 50, 0)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"alice/public", "alice/private", "alice/other"}, moduleNames(carol),
 			"an owner/* binding shows every module of that owner and nothing else")
 
-		dave, err := store.Module().ListVisibleModules(ctx, "", "dave", "", 50, 0)
+		dave, err := store.Module().ListVisibleModules(ctx, "", "", "dave", "", 50, 0)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"alice/public", "alice/private"}, moduleNames(dave),
 			"an owner/module binding shows that one module, not its siblings or a same-named module of another owner")
+	})
+}
+
+// TestListVisibleModulesQuery checks the name search. "%" and "_" must be
+// plain characters, and a private module stays hidden from others.
+func TestListVisibleModulesQuery(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		private := registryv1.ModuleVisibility_MODULE_VISIBILITY_PRIVATE
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		bob := mustUser(t, store, "bob", "bob@example.com")
+		mustModule(t, store, "foo_bar", alice.Id, moduleVisibilityPublic)
+		mustModule(t, store, "fooxbar", alice.Id, moduleVisibilityPublic)
+		mustModule(t, store, "proto-validate", bob.Id, moduleVisibilityPublic)
+		mustModule(t, store, "secret-foo", bob.Id, private)
+
+		list := func(owner, query, subject, subjectID string) []string {
+			t.Helper()
+			got, err := store.Module().ListVisibleModules(ctx, owner, query, subject, subjectID, 50, 0)
+			require.NoError(t, err)
+			return moduleNames(got)
+		}
+
+		assert.ElementsMatch(t, []string{"alice/foo_bar"}, list("", "foo_", "", ""),
+			"_ is a plain character, not any one character")
+		assert.Empty(t, list("", "%", "", ""), "% is a plain character, not a wildcard")
+		assert.ElementsMatch(t, []string{"alice/foo_bar", "alice/fooxbar"}, list("", "alice/", "", ""),
+			"the query matches the owner/name form")
+		assert.ElementsMatch(t, []string{"bob/proto-validate"}, list("", "valid", "", ""))
+		assert.Empty(t, list("alice", "valid", "", ""), "owner and query combine with AND")
+		assert.ElementsMatch(t, []string{"alice/foo_bar", "alice/fooxbar"}, list("", "foo", "alice", alice.Id),
+			"another owner's private module is hidden")
+		assert.ElementsMatch(t, []string{"alice/foo_bar", "alice/fooxbar", "bob/secret-foo"}, list("", "foo", "bob", bob.Id),
+			"the owner sees their own private module")
+		assert.Len(t, list("", "", "", ""), 3, "an empty query does not filter")
 	})
 }
 
@@ -606,6 +642,12 @@ func TestCommitNotFoundIsTheSameErrorOnBothBackends(t *testing.T) {
 		_, err = store.Commit().GetByHashPrefix(ctx, "aaaa0000")
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, commitNotFound()))
+
+		// A push checks its dependency ids with this. A missing id and a
+		// hidden one must give the same answer.
+		_, err = store.Commit().GetCommitById(ctx, uuid.New().String())
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, commitNotFound()), "GetCommitById: got %v", err)
 	})
 }
 
@@ -905,5 +947,135 @@ func TestGitalyOpLogListStalePending(t *testing.T) {
 		require.Len(t, got, 1, "%+v", got)
 		assert.Equal(t, old, got[0].ID)
 		assert.Equal(t, "alice/old", got[0].ModuleName)
+	})
+}
+
+// +03:30, so a zone bug shows up even on a UTC machine.
+var tehran = time.FixedZone("tehran", 3*60*60+30*60)
+
+// A reset token reads back as stored, and once used or invalidated it reads
+// as used. Invalidation touches one user's open tokens only.
+func TestPasswordResetTokenIsSingleUse(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		resets := store.PasswordReset()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		bob := mustUser(t, store, "bob", "bob@example.com")
+		expires := time.Now().Add(time.Hour).Truncate(time.Second).In(tehran)
+
+		require.NoError(t, resets.Create(ctx, alice.Id, "used", expires))
+		row, err := resets.GetByTokenHash(ctx, "used")
+		require.NoError(t, err)
+		assert.Equal(t, alice.Id, row.UserID)
+		assert.Equal(t, uuid.MustParse(alice.Id).String(), row.UserID, "the id comes out canonical, with dashes")
+		assert.True(t, expires.Equal(row.ExpiresAt), "want %v, got %v", expires, row.ExpiresAt)
+		assert.Nil(t, row.UsedAt)
+
+		require.NoError(t, resets.MarkUsed(ctx, row.ID))
+		row, err = resets.GetByTokenHash(ctx, "used")
+		require.NoError(t, err)
+		require.NotNil(t, row.UsedAt)
+		usedAt := *row.UsedAt
+
+		require.NoError(t, resets.Create(ctx, alice.Id, "open-1", expires))
+		require.NoError(t, resets.Create(ctx, alice.Id, "open-2", expires))
+		require.NoError(t, resets.Create(ctx, bob.Id, "bobs", expires))
+		require.NoError(t, resets.InvalidateForUser(ctx, alice.Id))
+
+		for _, hash := range []string{"open-1", "open-2"} {
+			r, err := resets.GetByTokenHash(ctx, hash)
+			require.NoError(t, err)
+			assert.NotNil(t, r.UsedAt, "%s is invalidated", hash)
+		}
+		r, err := resets.GetByTokenHash(ctx, "bobs")
+		require.NoError(t, err)
+		assert.Nil(t, r.UsedAt, "another user's token stays open")
+		r, err = resets.GetByTokenHash(ctx, "used")
+		require.NoError(t, err)
+		assert.True(t, usedAt.Equal(*r.UsedAt), "an already used token keeps its time")
+
+		_, err = resets.GetByTokenHash(ctx, "missing")
+		assert.Error(t, err)
+	})
+}
+
+// The lock instant survives the round trip whatever zone it carries, and
+// ResetFailedLogins clears both the lock and the count.
+func TestUserLockUntilAndResetFailedLogins(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		users := store.User()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+
+		for range 2 {
+			_, err := users.IncrementFailedLogins(ctx, alice.Id)
+			require.NoError(t, err)
+		}
+		until := time.Now().Add(time.Hour).Truncate(time.Second).In(tehran)
+		require.NoError(t, users.LockUntil(ctx, alice.Id, until))
+
+		af, err := users.GetAuthFieldsByID(ctx, alice.Id)
+		require.NoError(t, err)
+		assert.Equal(t, 2, af.FailedLoginCount)
+		require.NotNil(t, af.LockedUntil)
+		assert.True(t, until.Equal(*af.LockedUntil), "want %v, got %v", until, *af.LockedUntil)
+
+		require.NoError(t, users.ResetFailedLogins(ctx, alice.Id))
+		af, err = users.GetAuthFieldsByID(ctx, alice.Id)
+		require.NoError(t, err)
+		assert.Equal(t, 0, af.FailedLoginCount)
+		assert.Nil(t, af.LockedUntil)
+	})
+}
+
+func TestUserUpdatePasswordAndSetEmailVerified(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		users := store.User()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		bob := mustUser(t, store, "bob", "bob@example.com")
+
+		af, err := users.GetAuthFieldsByID(ctx, alice.Id)
+		require.NoError(t, err)
+		assert.Nil(t, af.EmailVerifiedAt)
+
+		require.NoError(t, users.SetEmailVerified(ctx, alice.Id))
+		require.NoError(t, users.UpdatePassword(ctx, alice.Id, "new-hash"))
+
+		af, err = users.GetAuthFieldsByID(ctx, alice.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "new-hash", af.PasswordHash)
+		require.NotNil(t, af.EmailVerifiedAt)
+		assert.WithinDuration(t, time.Now(), *af.EmailVerifiedAt, 5*time.Minute,
+			"the stored instant is now, not now shifted by a zone")
+
+		other, err := users.GetAuthFieldsByID(ctx, bob.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "hash", other.PasswordHash, "only alice changes")
+		assert.Nil(t, other.EmailVerifiedAt)
+	})
+}
+
+// A TOTP time step is accepted once. An equal or older step is refused, and
+// so is any step for a user with no secret.
+func TestTOTPConsumeCounterOnlyMovesForward(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		secrets := store.TOTPSecret()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		bob := mustUser(t, store, "bob", "bob@example.com")
+		require.NoError(t, secrets.Upsert(ctx, alice.Id, "enc"))
+
+		require.NoError(t, secrets.ConsumeCounter(ctx, alice.Id, 10))
+		assert.ErrorIs(t, secrets.ConsumeCounter(ctx, alice.Id, 10), totpsecret.ErrCodeAlreadyUsed)
+		assert.ErrorIs(t, secrets.ConsumeCounter(ctx, alice.Id, 9), totpsecret.ErrCodeAlreadyUsed)
+		require.NoError(t, secrets.ConsumeCounter(ctx, alice.Id, 11))
+
+		row, err := secrets.GetByUserID(ctx, alice.Id)
+		require.NoError(t, err)
+		require.NotNil(t, row.LastUsedCounter)
+		assert.Equal(t, int64(11), *row.LastUsedCounter)
+
+		assert.ErrorIs(t, secrets.ConsumeCounter(ctx, bob.Id, 1), totpsecret.ErrCodeAlreadyUsed)
 	})
 }

@@ -42,7 +42,10 @@ type Storage interface {
 	//
 	// An empty subject means an anonymous caller, which restricts the result to
 	// public modules.
-	ListVisibleModules(ctx context.Context, ownerUsername, subject, subjectID string, limit, offset int) ([]*registryv1.Module, error)
+	//
+	// A non-empty query keeps the rows whose "<owner>/<name>" contains it.
+	// "%" and "_" in it are plain characters. The caller lowercases it.
+	ListVisibleModules(ctx context.Context, ownerUsername, query, subject, subjectID string, limit, offset int) ([]*registryv1.Module, error)
 	GetModuleByOwnerAndName(ctx context.Context, owner, name string) (*registryv1.Module, error)
 	GetModulesByRefs(ctx context.Context, refs ...*registryv1.ModuleRef) ([]*registryv1.Module, error)
 	CountByOwner(ctx context.Context, ownerID string) (int32, error)

@@ -109,7 +109,7 @@ func (s *stubSDKJobs) RecoverStaleJobs(context.Context, time.Duration) (int64, e
 	return 0, nil
 }
 
-func newZipHandler(t *testing.T, backend *fakeBackend, commit *registryv1.Commit) *Handler {
+func newZipHandler(t *testing.T, backend sdkstorage.Backend, commit *registryv1.Commit) *Handler {
 	t.Helper()
 	h := newTestHandler(t, &fakeAuthorizer{}, nil)
 	h.backend = backend

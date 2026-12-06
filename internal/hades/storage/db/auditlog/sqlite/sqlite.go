@@ -64,7 +64,7 @@ func (s *SQLiteAuditLogStorage) List(ctx context.Context, userID string, pageSiz
 	rows, err := s.q(ctx).QueryContext(ctx,
 		`SELECT id, user_id, event, COALESCE(ip_address,''), COALESCE(user_agent,''), metadata, create_time
 		 FROM audit_log WHERE user_id = ?
-		 ORDER BY create_time DESC LIMIT ? OFFSET ?`,
+		 ORDER BY create_time DESC LIMIT ?+0 OFFSET ?`,
 		userID, pageSize, offset)
 	if err != nil {
 		return nil, err
@@ -99,7 +99,7 @@ func (s *SQLiteAuditLogStorage) RecentIPsForUser(ctx context.Context, userID str
 	rows, err := s.q(ctx).QueryContext(ctx,
 		`SELECT ip_address FROM audit_log
 		 WHERE user_id = ? AND ip_address IS NOT NULL AND ip_address != ''
-		 GROUP BY ip_address ORDER BY MAX(create_time) DESC LIMIT ?`, userID, n)
+		 GROUP BY ip_address ORDER BY MAX(create_time) DESC LIMIT ?+0`, userID, n)
 	if err != nil {
 		return nil, err
 	}

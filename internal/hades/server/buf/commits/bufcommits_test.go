@@ -7,7 +7,9 @@ import (
 
 	modulev1 "buf.build/gen/go/bufbuild/registry/protocolbuffers/go/buf/registry/module/v1"
 	"connectrpc.com/connect"
+	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/internal/hades/server/buf/bufref"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,11 +42,13 @@ func (f *fakeResourceResolver) ResolveType(_ context.Context, id string) (resour
 }
 
 func newServer(h commitsProvider) *Server {
-	return &Server{handler: h, resolver: &fakeResourceResolver{rt: resource.ResourceTypeCommit}}
+	return newServerWithResolver(h, &fakeResourceResolver{rt: resource.ResourceTypeCommit})
 }
 
-func newServerWithResolver(h commitsProvider, r resourceResolver) *Server {
-	return &Server{handler: h, resolver: r}
+// newServerWithResolver needs no storage for name refs without a ref; those
+// cases are covered in the bufref package.
+func newServerWithResolver(h commitsProvider, r bufref.TypeResolver) *Server {
+	return &Server{handler: h, refs: bufref.New(r, nil, nil, nil)}
 }
 
 // nameRef builds a ResourceRef with owner/module and no label/ref (valid for GetCommits).
@@ -59,7 +63,7 @@ func nameRef(owner, module string) *modulev1.ResourceRef {
 	}
 }
 
-// labelRef builds a ResourceRef with a label name (should be rejected).
+// labelRef builds a ResourceRef with a label name.
 func labelRef(owner, module, label string) *modulev1.ResourceRef {
 	return &modulev1.ResourceRef{
 		Value: &modulev1.ResourceRef_Name_{
@@ -78,15 +82,34 @@ func idRef(id string) *modulev1.ResourceRef {
 	}
 }
 
-func TestGetCommits_LabelRefRejected(t *testing.T) {
-	s := newServer(&fakeCommitsProvider{})
+// The default label means the head, so it is matched back by module name.
+func TestGetCommits_DefaultLabelRefGivesTheHead(t *testing.T) {
+	head := commitFor("c-m", "m-m", "alice", "m")
+	mod := &registryv1.Module{Id: uuidFor("m-m"), Name: "m", OwnerName: "alice", DefaultLabelName: "main"}
+	s := &Server{
+		handler: &fakeCommitsProvider{commits: []*registryv1.Commit{head}},
+		refs:    bufref.New(nil, nil, fakeModules{mod}, allowAll{}),
+	}
 	req := connect.NewRequest(&modulev1.GetCommitsRequest{
 		ResourceRefs: []*modulev1.ResourceRef{labelRef("alice", "m", "main")},
 	})
-	_, err := s.GetCommits(context.Background(), req)
-	var ce *connect.Error
-	require.ErrorAs(t, err, &ce)
-	assert.Equal(t, connect.CodeUnimplemented, ce.Code())
+	resp, err := s.GetCommits(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, resp.Msg.Commits, 1)
+	assert.Equal(t, trimmed("c-m"), resp.Msg.Commits[0].GetId())
+	requireValidResponse(t, resp.Msg)
+}
+
+type allowAll struct{}
+
+func (allowAll) CheckReadAccess(context.Context, *identityv1.User, []*registryv1.Module) error {
+	return nil
+}
+
+type fakeModules []*registryv1.Module
+
+func (f fakeModules) GetModulesByRefs(context.Context, ...*registryv1.ModuleRef) ([]*registryv1.Module, error) {
+	return f, nil
 }
 
 func TestGetCommits_HandlerError(t *testing.T) {

@@ -2,6 +2,7 @@ package commit
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -498,4 +499,24 @@ func TestGetGraph_DoesNotDiscloseAPrivateDependency(t *testing.T) {
 
 	require.Error(t, err, "a dependency the caller cannot read must not be returned")
 	assert.Nil(t, graph)
+}
+
+// A file over the limit is refused by the git backend before it is read.
+func TestGetFileContent_OverTheLimitIsResourceExhausted(t *testing.T) {
+	f := newFixture(t)
+	f.commit(t, "first", map[string]string{
+		"big.proto": strings.Repeat("x", maxFileContentBytes+1),
+		"a.proto":   "syntax = \"proto3\";",
+	})
+
+	_, err := f.h.GetFileContent(f.ctx, connect.NewRequest(&registryv1.GetFileContentRequest{
+		Owner: "alice", Module: "mymod", Path: "big.proto",
+	}))
+	assert.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+
+	resp, err := f.h.GetFileContent(f.ctx, connect.NewRequest(&registryv1.GetFileContentRequest{
+		Owner: "alice", Module: "mymod", Path: "a.proto",
+	}))
+	require.NoError(t, err)
+	assert.NotEmpty(t, resp.Msg.GetContent())
 }

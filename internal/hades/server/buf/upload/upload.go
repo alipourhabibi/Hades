@@ -56,16 +56,9 @@ func (s *Server) Upload(ctx context.Context, req *connect.Request[modulev1.Uploa
 		return nil, err
 	}
 
-	responseCommits := make([]*modulev1.Commit, 0, len(commits))
-	for _, v := range commits {
-		cmt, err := dto.ToCommitPB(v)
-		if err != nil {
-			return nil, err
-		}
-		responseCommits = append(responseCommits, cmt)
+	resp, err := dto.ToUploadResponsePB(commits)
+	if err != nil {
+		return nil, err
 	}
-
-	return &connect.Response[modulev1.UploadResponse]{
-		Msg: &modulev1.UploadResponse{Commits: responseCommits},
-	}, nil
+	return connect.NewResponse(resp), nil
 }

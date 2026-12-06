@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
+	"github.com/alipourhabibi/Hades/internal/buf/dto"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/server"
 	"github.com/alipourhabibi/Hades/utils/log"
@@ -41,12 +42,5 @@ func (s *Server) GetCurrentUser(
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("not authenticated"))
 	}
 
-	user := v1alpha1.User_builder{
-		Id:       u.GetId(),
-		Username: u.GetUsername(),
-	}.Build()
-
-	return connect.NewResponse(
-		v1alpha1.GetCurrentUserResponse_builder{User: user}.Build(),
-	), nil
+	return connect.NewResponse(dto.ToAuthnGetCurrentUserResponsePB(u)), nil
 }

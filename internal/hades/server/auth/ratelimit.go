@@ -24,7 +24,7 @@ import (
 //
 // Read paths take the opposite decision. The only one today is
 // Server.limitBearerAttempts in the authorization interceptor, which says so
-// at its own call site; the distinction is recorded in docs2/adr/010.
+// at its own call site; the distinction is recorded in docs/adr/010.
 //
 // This is a single helper on purpose. The previous shape, `if err == nil &&
 // !allowed { reject }` repeated inline at six call sites, made the fail-open

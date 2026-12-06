@@ -21,18 +21,20 @@ import {
 } from '@/components/icons';
 import { addRecentModule } from '@/lib/auth';
 import { DOMAIN } from '@/lib/config';
-import { rpcFetch } from '@/lib/rpc';
+import { create } from '@bufbuild/protobuf';
+import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt';
+import { client } from '@/lib/rpc';
+import { ModuleService, ModuleVisibility, LintPreset, type Module } from '@/gen/api/registry/v1/module_pb';
+import { CommitService, FileEntrySchema, FileEntryType, type Commit, type FileEntry } from '@/gen/api/registry/v1/commit_pb';
+import { SDKService, type SDKJob } from '@/gen/api/registry/v1/sdk_pb';
 import { isNotFound, formatError } from '@/lib/connectError';
 
-interface Module { id: string; name: string; ownerId: string; visibility: string | number; description: string; defaultBranch: string; createTime?: string; updateTime?: string; lintPreset?: number | string; breakingEnabled?: boolean; }
-interface Commit { id: string; commitHash: string; createTime?: string; ownerId?: string; moduleId?: string; }
-interface SDK { id: string; moduleId: string; commitId?: string; language: string; plugin?: string; status?: string; outputLocation?: string; }
-type FileEntryType = number | string;
-interface FileEntry { name: string; path: string; type: FileEntryType; oid: string; mode: number; }
 
-function isEntryDir(type: FileEntryType): boolean { return type === 2 || type === 'FILE_ENTRY_TYPE_DIR'; }
-function isPublic(v: string | number): boolean { return v === 'MODULE_VISIBILITY_PUBLIC' || v === 1; }
-function fmtDate(ts?: string): string { if (!ts) return '-'; try { return new Date(ts).toLocaleDateString(); } catch { return ts; } }
+function isEntryDir(type: FileEntryType): boolean { return type === FileEntryType.DIR; }
+function isPublic(v: ModuleVisibility): boolean { return v === ModuleVisibility.PUBLIC; }
+function fmtDate(ts?: Timestamp): string { return ts ? timestampDate(ts).toLocaleDateString() : '-'; }
+// lintPresetName is the name buf.yaml uses. Unset means DEFAULT on the server.
+function lintPresetName(p: LintPreset): string { return p === LintPreset.UNSPECIFIED ? 'DEFAULT' : (LintPreset[p] ?? 'DEFAULT'); }
 
 const LANG_EMOJIS: Record<string, string> = { go: '🐹', typescript: '🔷', python: '🐍', java: '☕', rust: '🦀', swift: '🦅' };
 function getLangEmoji(lang: string): string { return LANG_EMOJIS[lang.toLowerCase()] ?? '📦'; }
@@ -91,14 +93,14 @@ function ModuleDetailContent() {
   const dirPath = searchParams.get('dir') ?? '';
   const openFilePath = searchParams.get('file') ?? null;
   const openFile: FileEntry | null = openFilePath
-    ? { name: openFilePath.split('/').pop() ?? openFilePath, path: openFilePath, type: 1, oid: '', mode: 0 }
+    ? create(FileEntrySchema, { name: openFilePath.split('/').pop() ?? openFilePath, path: openFilePath, type: FileEntryType.FILE })
     : null;
 
   const [mod, setMod] = useState<Module | null>(null);
   const [commits, setCommits] = useState<Commit[]>([]);
   const [commitsNextToken, setCommitsNextToken] = useState('');
   const [commitsLoadingMore, setCommitsLoadingMore] = useState(false);
-  const [sdks, setSdks] = useState<SDK[]>([]);
+  const [sdks, setSdks] = useState<SDKJob[]>([]);
   const [sdkLang, setSdkLang] = useState<string | null>(null);
   const [sdkVersionId, setSdkVersionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -106,7 +108,7 @@ function ModuleDetailContent() {
   const [notFound, setNotFound] = useState(false);
   const [settingsDesc, setSettingsDesc] = useState('');
   const [settingsPublic, setSettingsPublic] = useState(false);
-  const [settingsLintPreset, setSettingsLintPreset] = useState('LINT_PRESET_DEFAULT');
+  const [settingsLintPreset, setSettingsLintPreset] = useState<LintPreset>(LintPreset.DEFAULT);
   const [settingsBreaking, setSettingsBreaking] = useState(true);
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
@@ -134,26 +136,26 @@ function ModuleDetailContent() {
   useEffect(() => {
     if (!owner || !moduleName) return;
     setLoading(true); setError(null); setNotFound(false);
-    rpcFetch<{ module: Module }>('/hades.api.registry.v1.ModuleService/GetModule', { owner, name: moduleName })
+    client(ModuleService).getModule({ owner, name: moduleName })
       .then(modRes => {
         const m = modRes.module;
+        if (!m) { setNotFound(true); return; }
         setMod(m);
-        setSettingsDesc(m.description || '');
+        setSettingsDesc(m.description);
         setSettingsPublic(isPublic(m.visibility));
-        setSettingsLintPreset(typeof m.lintPreset === 'string' ? m.lintPreset : 'LINT_PRESET_DEFAULT');
-        // The API leaves out a false bool, so only an explicit true means on.
-        setSettingsBreaking(m.breakingEnabled === true);
+        setSettingsLintPreset(m.lintPreset === LintPreset.UNSPECIFIED ? LintPreset.DEFAULT : m.lintPreset);
+        setSettingsBreaking(m.breakingEnabled);
         addRecentModule({ owner, name: moduleName, fullName: `${owner}/${moduleName}`, visibility: isPublic(m.visibility) ? 'public' : 'private' });
         Promise.allSettled([
-          rpcFetch<{ commits: Commit[]; nextPageToken?: string }>('/hades.api.registry.v1.CommitService/ListCommits', { owner, module: moduleName }),
-          rpcFetch<{ sdkJobs: SDK[] }>('/hades.api.registry.v1.SDKService/ListSDKs', { owner, module: moduleName }),
+          client(CommitService).listCommits({ owner, module: moduleName }),
+          client(SDKService).listSDKs({ owner, module: moduleName }),
         ]).then(([commitResult, sdkResult]) => {
           if (commitResult.status === 'fulfilled') {
-            setCommits(commitResult.value.commits || []);
-            setCommitsNextToken(commitResult.value.nextPageToken || '');
+            setCommits(commitResult.value.commits);
+            setCommitsNextToken(commitResult.value.nextPageToken);
           }
           if (sdkResult.status === 'fulfilled') {
-            const jobs = sdkResult.value.sdkJobs || [];
+            const jobs = sdkResult.value.sdkJobs;
             setSdks(jobs);
             if (jobs.length > 0) setSdkLang(prev => prev ?? jobs[0].language);
           }
@@ -169,18 +171,18 @@ function ModuleDetailContent() {
   useEffect(() => {
     if (activeTab !== 'files' || openFilePath || !owner || !moduleName) return;
     setDirLoading(true); setDirError(null);
-    rpcFetch<{ entries: FileEntry[] }>('/hades.api.registry.v1.CommitService/ListModuleFiles', { owner, module: moduleName, path: dirPath })
-      .then(res => setDirEntries(res.entries || []))
-      .catch(e => setDirError(e.message))
+    client(CommitService).listModuleFiles({ owner, module: moduleName, path: dirPath })
+      .then(res => setDirEntries(res.entries))
+      .catch(e => setDirError(formatError(e)))
       .finally(() => setDirLoading(false));
   }, [activeTab, owner, moduleName, dirPath, openFilePath]);
 
   useEffect(() => {
     if (!openFilePath || !owner || !moduleName) return;
     setFileLoading(true); setFileError(null); setFileContent(null);
-    rpcFetch<{ content: string }>('/hades.api.registry.v1.CommitService/GetFileContent', { owner, module: moduleName, path: openFilePath })
-      .then(res => setFileContent(atob(res.content || '')))
-      .catch(e => setFileError(e.message))
+    client(CommitService).getFileContent({ owner, module: moduleName, path: openFilePath })
+      .then(res => setFileContent(new TextDecoder().decode(res.content)))
+      .catch(e => setFileError(formatError(e)))
       .finally(() => setFileLoading(false));
   }, [owner, moduleName, openFilePath]);
 
@@ -209,17 +211,14 @@ function ModuleDetailContent() {
   if (!mod) return null;
   const pub = isPublic(mod.visibility);
   const latestCommit = commits[0] || null;
-  const lintPresetByNum: Record<number, string> = { 0: 'DEFAULT', 1: 'DEFAULT', 2: 'BASIC', 3: 'MINIMAL', 4: 'COMMENTS' };
-  const lintPresetByStr: Record<string, string> = { LINT_PRESET_UNSPECIFIED: 'DEFAULT', LINT_PRESET_DEFAULT: 'DEFAULT', LINT_PRESET_BASIC: 'BASIC', LINT_PRESET_MINIMAL: 'MINIMAL', LINT_PRESET_COMMENTS: 'COMMENTS' };
-  const lintRule = typeof mod.lintPreset === 'string' ? (lintPresetByStr[mod.lintPreset] ?? 'DEFAULT') : (lintPresetByNum[mod.lintPreset ?? 1] ?? 'DEFAULT');
+  const lintRule = lintPresetName(mod.lintPreset);
   const bufYaml = [
     'version: v2',
     'modules:',
     '  - path: .',
     `    name: ${DOMAIN}/${owner}/${moduleName}`,
-    'lint:',
-    '  use:',
-    `    - ${lintRule}`,
+    // NONE has no lint block, like the file the server writes.
+    ...(lintRule !== 'NONE' ? ['lint:', '  use:', `    - ${lintRule}`] : []),
     ...(mod.breakingEnabled === true ? ['breaking:', '  use:', '    - FILE'] : []),
   ].join('\n');
   const dirSegments = dirPath ? dirPath.split('/').filter(Boolean) : [];
@@ -359,8 +358,8 @@ function ModuleDetailContent() {
                 <div style={{ marginTop: 12, textAlign: 'center' }}>
                   <Btn variant="ghost" size="sm" disabled={commitsLoadingMore} onClick={() => {
                     setCommitsLoadingMore(true);
-                    rpcFetch<{ commits: Commit[]; nextPageToken?: string }>('/hades.api.registry.v1.CommitService/ListCommits', { owner, module: moduleName, pageToken: commitsNextToken })
-                      .then(res => { setCommits(prev => [...prev, ...(res.commits || [])]); setCommitsNextToken(res.nextPageToken || ''); })
+                    client(CommitService).listCommits({ owner, module: moduleName, pageToken: commitsNextToken })
+                      .then(res => { setCommits(prev => [...prev, ...res.commits]); setCommitsNextToken(res.nextPageToken); })
                       .finally(() => setCommitsLoadingMore(false));
                   }}>{commitsLoadingMore ? 'Loading...' : 'Load more'}</Btn>
                 </div>
@@ -387,7 +386,7 @@ function ModuleDetailContent() {
         const activeLang = sdkLang ?? sdkLanguages[0] ?? null;
         const langSdks = sdks.filter(s => s.language === activeLang);
         const activeSdk = sdkVersionId ? (langSdks.find(s => s.id === sdkVersionId) ?? langSdks[0]) : langSdks[0] ?? null;
-        const versionLabel = (sdk: SDK, idx: number) => {
+        const versionLabel = (sdk: SDKJob, idx: number) => {
           const tag = idx === 0 ? 'latest' : `v${langSdks.length - idx}`;
           return sdk.commitId ? `${tag} (${sdk.commitId.slice(0, 8)})` : tag;
         };
@@ -472,13 +471,14 @@ function ModuleDetailContent() {
               <label style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--c-fg)', marginBottom: 6 }}>Lint preset</label>
               <select
                 value={settingsLintPreset}
-                onChange={e => { setSettingsLintPreset(e.target.value); setSettingsSaved(false); }}
+                onChange={e => { setSettingsLintPreset(Number(e.target.value) as LintPreset); setSettingsSaved(false); }}
                 style={{ width: '100%', padding: '6px 10px', fontSize: 13, borderRadius: 6, border: '1px solid var(--c-border)', background: 'var(--c-bg-overlay)', color: 'var(--c-fg)' }}
               >
-                <option value="LINT_PRESET_DEFAULT">DEFAULT</option>
-                <option value="LINT_PRESET_BASIC">BASIC</option>
-                <option value="LINT_PRESET_MINIMAL">MINIMAL</option>
-                <option value="LINT_PRESET_COMMENTS">COMMENTS</option>
+                <option value={LintPreset.DEFAULT}>DEFAULT</option>
+                <option value={LintPreset.BASIC}>BASIC</option>
+                <option value={LintPreset.MINIMAL}>MINIMAL</option>
+                <option value={LintPreset.COMMENTS}>COMMENTS</option>
+                <option value={LintPreset.NONE}>NONE (no lint)</option>
               </select>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -492,8 +492,8 @@ function ModuleDetailContent() {
                 onClick={() => {
                   setSettingsSaving(true);
                   setSettingsError(null);
-                  const visibilityVal = settingsPublic ? 'MODULE_VISIBILITY_PUBLIC' : 'MODULE_VISIBILITY_PRIVATE';
-                  rpcFetch<{ module: Module }>('/hades.api.registry.v1.ModuleService/UpdateModule', {
+                  const visibilityVal = settingsPublic ? ModuleVisibility.PUBLIC : ModuleVisibility.PRIVATE;
+                  client(ModuleService).updateModule({
                     owner,
                     name: moduleName,
                     description: settingsDesc,
@@ -501,8 +501,8 @@ function ModuleDetailContent() {
                     lintPreset: settingsLintPreset,
                     breakingEnabled: settingsBreaking,
                   })
-                    .then(res => { setMod(res.module); setSettingsSaved(true); })
-                    .catch(e => setSettingsError(e.message))
+                    .then(res => { if (res.module) setMod(res.module); setSettingsSaved(true); })
+                    .catch(e => setSettingsError(formatError(e)))
                     .finally(() => setSettingsSaving(false));
                 }}
               >{settingsSaving ? 'Saving…' : 'Save changes'}</Btn>

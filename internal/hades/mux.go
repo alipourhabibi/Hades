@@ -115,6 +115,7 @@ func (s *SchemaRegistryServer) newServerMux() (*http.ServeMux, error) {
 		modulev1connect.GraphServiceName,
 		modulev1connect.DownloadServiceName,
 		ownerv1connect.OwnerServiceName,
+		ownerv1connect.UserServiceName,
 	)
 
 	mux := http.NewServeMux()
@@ -163,6 +164,7 @@ func (s *SchemaRegistryServer) newServerMux() (*http.ServeMux, error) {
 	mux.Handle(modulev1connect.NewGraphServiceHandler(s.serverSet.BufGraphServer, withAuth))
 	mux.Handle(modulev1connect.NewDownloadServiceHandler(s.serverSet.BufDownloadServer, withAuth))
 	mux.Handle(ownerv1connect.NewOwnerServiceHandler(s.serverSet.BufOwnerServer, withAuth))
+	mux.Handle(ownerv1connect.NewUserServiceHandler(s.serverSet.BufUserServer, withAuth))
 	mux.Handle(registryv1alpha1connect.NewAuthnServiceHandler(s.serverSet.BufAlphaAuthnServer, withAuth))
 
 	if s.serverSet.GoProxyHandler != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	"github.com/alipourhabibi/Hades/config"
@@ -51,81 +52,218 @@ func revisionOrHead(ref string) []byte {
 // repoPath is used as it is. It was split into owner and module and joined
 // again, so the one-part "sdk-artifacts" repo was read as
 // "sdk-artifacts/sdk-artifacts", and every artifact read was not found.
-func (s *TreeService) GetFileContent(ctx context.Context, repoPath, ref, filePath string) ([]byte, int64, error) {
-	// We stop reading the tree stream at the match. Cancel closes it, so a
-	// caller that reads many files does not keep one stream open per file.
+//
+// It is one TreeEntry call. Listing the parent directory and then reading the
+// blob cost two streams and a scan of every sibling.
+func (s *TreeService) GetFileContent(ctx context.Context, repoPath, ref, filePath string, maxSize int64) ([]byte, int64, error) {
+	clean, ok := filePathOf(filePath)
+	if !ok {
+		return nil, 0, ErrTreeNotFound
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	repo := &pb.Repository{
-		StorageName:  s.defaultStorageName,
-		RelativePath: repoPath,
-		GlRepository: repoPath,
-	}
 
-	dir := path.Dir(filePath)
-	base := path.Base(filePath)
-
-	stream, err := s.commitClient.GetTreeEntries(ctx, &pb.GetTreeEntriesRequest{
-		Repository: repo,
+	stream, err := s.commitClient.TreeEntry(ctx, &pb.TreeEntryRequest{
+		Repository: s.repo(repoPath),
 		Revision:   revisionOrHead(ref),
-		Path:       []byte(dir),
-		Recursive:  false,
+		Path:       []byte(clean),
+		// Gitaly checks the size before it sends anything. 0 is no limit.
+		MaxSize: maxSize,
 	})
 	if err != nil {
-		return nil, 0, fmt.Errorf("GetTreeEntries: %w", err)
+		return nil, 0, fmt.Errorf("TreeEntry: %w", err)
 	}
 
-	var oid string
+	var content []byte
+	var size int64
+	first := true
+	for {
+		msg, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, 0, fmt.Errorf("TreeEntry recv: %w", err)
+		}
+		if first {
+			first = false
+			// Gitaly answers a directory or a submodule with OK and no data.
+			// Neither is the file.
+			if msg.GetType() != pb.TreeEntryResponse_BLOB {
+				return nil, 0, ErrTreeNotFound
+			}
+			size = msg.GetSize()
+		}
+		content = append(content, msg.GetData()...)
+	}
+	if first {
+		return nil, 0, ErrTreeNotFound
+	}
+	return content, size, nil
+}
+
+// getBlobsBatch is how many paths go in one GetBlobs request. It keeps a big
+// SDK far under the gRPC message limit.
+const getBlobsBatch = 500
+
+// ReadFiles reads each path at ref and calls fn once per path, in order.
+// It is one GetBlobs stream per getBlobsBatch paths, not one call per file.
+// A path that is missing, a directory or a submodule is ErrTreeNotFound.
+func (s *TreeService) ReadFiles(ctx context.Context, repoPath, ref string, paths []string, fn func(path string, content []byte) error) error {
+	for i := 0; i < len(paths); i += getBlobsBatch {
+		end := min(i+getBlobsBatch, len(paths))
+		if err := s.readBlobs(ctx, repoPath, ref, paths[i:end], fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *TreeService) readBlobs(ctx context.Context, repoPath, ref string, paths []string, fn func(string, []byte) error) error {
+	// Cancel closes the stream if fn fails part way.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	rev := string(revisionOrHead(ref))
+	want := make([]string, len(paths))
+	req := make([]*pb.GetBlobsRequest_RevisionPath, len(paths))
+	for i, p := range paths {
+		clean, ok := filePathOf(p)
+		if !ok {
+			return fmt.Errorf("%s: %w", p, ErrTreeNotFound)
+		}
+		want[i] = clean
+		req[i] = &pb.GetBlobsRequest_RevisionPath{Revision: rev, Path: []byte(want[i])}
+	}
+	stream, err := s.blobClient.GetBlobs(ctx, &pb.GetBlobsRequest{
+		Repository:    s.repo(repoPath),
+		RevisionPaths: req,
+		Limit:         -1,
+	})
+	if err != nil {
+		return fmt.Errorf("GetBlobs: %w", err)
+	}
+
+	// Answers come in request order. Only the first message of an answer has
+	// an oid, or no oid and no data when the path is missing. A later chunk has
+	// data and no oid. Gitaly does not promise the path is only on the first
+	// message, so we do not use it to find a new answer.
+	next := 0
+	var cur []byte
+	open := false
+	flush := func() error {
+		if !open {
+			return nil
+		}
+		open = false
+		return fn(paths[next-1], cur)
+	}
+	for {
+		msg, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("GetBlobs recv: %w", err)
+		}
+		if msg.GetOid() == "" && len(msg.GetData()) > 0 {
+			if !open {
+				return fmt.Errorf("GetBlobs: data before any path")
+			}
+			cur = append(cur, msg.GetData()...)
+			continue
+		}
+		if err := flush(); err != nil {
+			return err
+		}
+		if next >= len(want) || string(msg.GetPath()) != want[next] {
+			return fmt.Errorf("GetBlobs: got %q, want the answer for request %d", msg.GetPath(), next)
+		}
+		next++
+		// An empty oid is a missing path. A directory or a submodule is not a file.
+		if msg.GetOid() == "" || msg.GetIsSubmodule() || msg.GetType() != pb.ObjectType_BLOB {
+			return fmt.Errorf("%s: %w", want[next-1], ErrTreeNotFound)
+		}
+		cur = append([]byte(nil), msg.GetData()...)
+		open = true
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	// Gitaly sends nothing for an entry it cannot classify. Never skip a path
+	// in silence.
+	if next < len(want) {
+		return fmt.Errorf("%s: %w", want[next], ErrTreeNotFound)
+	}
+	return nil
+}
+
+// ListFilesUnder returns the blob paths under dir at ref, as paths from the
+// repository root. A dir that is not in the tree is ErrTreeNotFound.
+func (s *TreeService) ListFilesUnder(ctx context.Context, repoPath, ref, dir string) ([]string, error) {
+	clean, ok := filePathOf(dir)
+	if !ok {
+		return nil, ErrTreeNotFound
+	}
+	stream, err := s.commitClient.GetTreeEntries(ctx, &pb.GetTreeEntriesRequest{
+		Repository: s.repo(repoPath),
+		Revision:   revisionOrHead(ref),
+		Path:       []byte(clean),
+		Recursive:  true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("GetTreeEntries: %w", err)
+	}
+	var out []string
+	seen := false
 	for {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("GetTreeEntries recv: %w", err)
+			return nil, fmt.Errorf("GetTreeEntries recv: %w", err)
 		}
-		for _, e := range resp.Entries {
-			// Only a blob. A directory with the same name is not the file.
-			if e.Type == pb.TreeEntry_BLOB && path.Base(string(e.Path)) == base {
-				oid = e.Oid
-				break
+		for _, e := range resp.GetEntries() {
+			seen = true
+			if e.GetType() == pb.TreeEntry_BLOB {
+				out = append(out, string(e.GetPath()))
 			}
 		}
-		if oid != "" {
-			break
+	}
+	// Git stores no empty directory, so no entries means dir is not there.
+	if !seen {
+		return nil, ErrTreeNotFound
+	}
+	return out, nil
+}
+
+// filePathOf returns the path to ask Gitaly for, using gogit's rules so both
+// backends agree. A "." or ".." part, or a trailing "/", is not a file path.
+// Empty parts are dropped, so "a//b" is "a/b". Gitaly matches the path
+// exactly, so it gets the joined form.
+func filePathOf(p string) (string, bool) {
+	if strings.HasSuffix(p, "/") {
+		return "", false
+	}
+	parts := strings.FieldsFunc(p, func(r rune) bool { return r == '/' })
+	if len(parts) == 0 {
+		return "", false
+	}
+	for _, part := range parts {
+		if part == "." || part == ".." {
+			return "", false
 		}
 	}
+	return strings.Join(parts, "/"), true
+}
 
-	if oid == "" {
-		return nil, 0, ErrTreeNotFound
+func (s *TreeService) repo(repoPath string) *pb.Repository {
+	return &pb.Repository{
+		StorageName:  s.defaultStorageName,
+		RelativePath: repoPath,
+		GlRepository: repoPath,
 	}
-
-	blobStream, err := s.blobClient.GetBlob(ctx, &pb.GetBlobRequest{
-		Repository: repo,
-		Oid:        oid,
-		Limit:      -1,
-	})
-	if err != nil {
-		return nil, 0, fmt.Errorf("GetBlob: %w", err)
-	}
-
-	var content []byte
-	var size int64
-	for {
-		msg, err := blobStream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, 0, fmt.Errorf("GetBlob recv: %w", err)
-		}
-		if msg.Size != 0 {
-			size = msg.Size
-		}
-		content = append(content, msg.Data...)
-	}
-
-	return content, size, nil
 }
 
 // GetTreeEntries returns the depth-1 contents of dir at ref.

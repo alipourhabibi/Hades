@@ -95,3 +95,8 @@ func LikePrefix(s string) string {
 func isHexDigit(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
+
+// SQLite queries write their limit as "LIMIT ?+0", not "LIMIT ?". With a
+// plain bound LIMIT, SQLite compiles the statement again on every call,
+// because its ORDER BY plan reads the value. "?+0" is not a plain value to
+// the planner, so the statement is compiled once and the limit stays bound.

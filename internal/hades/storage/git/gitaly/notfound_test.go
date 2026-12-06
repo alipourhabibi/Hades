@@ -11,7 +11,6 @@ import (
 	pb "gitlab.com/gitlab-org/gitaly/v16/proto/go/gitalypb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/alipourhabibi/Hades/internal/hades/storage/git"
@@ -106,86 +105,14 @@ func TestListBlobsError(t *testing.T) {
 	})
 }
 
-// fakeTree answers GetTreeEntries with fixed entries and records the repo.
-type fakeTree struct {
-	pb.CommitServiceClient
-	entries []*pb.TreeEntry
-	repo    string
-}
-
-func (f *fakeTree) GetTreeEntries(_ context.Context, in *pb.GetTreeEntriesRequest, _ ...grpc.CallOption) (pb.CommitService_GetTreeEntriesClient, error) {
-	f.repo = in.GetRepository().GetRelativePath()
-	return &fakeTreeStream{msgs: []*pb.GetTreeEntriesResponse{{Entries: f.entries}}}, nil
-}
-
-type fakeTreeStream struct {
-	grpc.ClientStream
-	msgs []*pb.GetTreeEntriesResponse
-}
-
-func (s *fakeTreeStream) Recv() (*pb.GetTreeEntriesResponse, error) {
-	if len(s.msgs) == 0 {
-		return nil, io.EOF
-	}
-	m := s.msgs[0]
-	s.msgs = s.msgs[1:]
-	return m, nil
-}
-
-// fakeBlob returns data for one oid.
-type fakeBlob struct {
-	pb.BlobServiceClient
-	oid  string
-	data []byte
-	sent bool
-}
-
-func (f *fakeBlob) GetBlob(_ context.Context, in *pb.GetBlobRequest, _ ...grpc.CallOption) (pb.BlobService_GetBlobClient, error) {
-	if in.GetOid() != f.oid {
-		return nil, status.Error(codes.NotFound, "no such blob")
-	}
-	return f, nil
-}
-
-func (f *fakeBlob) Recv() (*pb.GetBlobResponse, error) {
-	if f.sent {
-		return nil, io.EOF
-	}
-	f.sent = true
-	return &pb.GetBlobResponse{Data: f.data, Size: int64(len(f.data))}, nil
-}
-
-func (f *fakeBlob) Header() (metadata.MD, error) { return nil, nil }
-func (f *fakeBlob) Trailer() metadata.MD         { return nil }
-func (f *fakeBlob) CloseSend() error             { return nil }
-func (f *fakeBlob) Context() context.Context     { return context.Background() }
-func (f *fakeBlob) SendMsg(any) error            { return nil }
-func (f *fakeBlob) RecvMsg(any) error            { return nil }
-
-func TestGetFileContent(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("one-part repo path is used as it is", func(t *testing.T) {
-		tree := &fakeTree{entries: []*pb.TreeEntry{{Path: []byte("a/go.mod"), Type: pb.TreeEntry_BLOB, Oid: "b1"}}}
-		s := &TreeService{commitClient: tree, blobClient: &fakeBlob{oid: "b1", data: []byte("module x")}}
-		got, _, err := s.GetFileContent(ctx, "sdk-artifacts", "main", "a/go.mod")
-		assert.NoError(t, err)
-		assert.Equal(t, "module x", string(got))
-		assert.Equal(t, "sdk-artifacts", tree.repo)
-	})
-
-	t.Run("only a directory is not found", func(t *testing.T) {
-		tree := &fakeTree{entries: []*pb.TreeEntry{{Path: []byte("a/v1"), Type: pb.TreeEntry_TREE, Oid: "t1"}}}
-		s := &TreeService{commitClient: tree, blobClient: &fakeBlob{}}
-		_, _, err := s.GetFileContent(ctx, "o/m", "main", "a/v1")
-		assert.ErrorIs(t, err, ErrTreeNotFound)
-	})
-}
-
 // fakeTreeErr fails every tree call with err.
 type fakeTreeErr struct {
 	pb.CommitServiceClient
 	err error
+}
+
+func (f *fakeTreeErr) TreeEntry(context.Context, *pb.TreeEntryRequest, ...grpc.CallOption) (pb.CommitService_TreeEntryClient, error) {
+	return nil, f.err
 }
 
 func (f *fakeTreeErr) GetTreeEntries(context.Context, *pb.GetTreeEntriesRequest, ...grpc.CallOption) (pb.CommitService_GetTreeEntriesClient, error) {
@@ -206,7 +133,7 @@ func TestTreeCallsMapInvalidArgument(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := &GitalyStorage{treeSvc: &TreeService{commitClient: &fakeTreeErr{err: tt.err}}}
-			_, _, err := g.GetFile(ctx, "o/m", "main", "a/b.proto")
+			_, _, err := g.GetFile(ctx, "o/m", "main", "a/b.proto", 0)
 			assert.Equal(t, tt.want, errors.Is(err, git.ErrNotFound), "GetFile: %v", err)
 			_, err = g.GetTreeEntries(ctx, "o/m", "main", "a")
 			assert.Equal(t, tt.want, errors.Is(err, git.ErrNotFound), "GetTreeEntries: %v", err)

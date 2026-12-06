@@ -3,7 +3,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { getSidebarCollapsed, setSidebarCollapsed, getTheme, setTheme, getRecentModules, getUsername, isSignedIn } from '../lib/auth';
-import { rpcFetch } from '../lib/rpc';
+import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt';
+import { client } from '../lib/rpc';
+import { Authorization } from '../gen/api/authorization/v1/authorization_pb';
+import { AuthenticationService } from '../gen/api/auth/v1/auth_pb';
+import type { User } from '../gen/api/identity/v1/user_pb';
 import { useAuthStore } from '../stores/authStore';
 import { useWizardStore } from '../stores/wizardStore';
 import {
@@ -51,19 +55,9 @@ const NavItem: React.FC<NavItemProps> = ({ to, label, icon, collapsed, active })
   </Link>
 );
 
-interface UserInfo {
-  id: string;
-  username: string;
-  email: string;
-  description?: string;
-  url?: string;
-  createTime?: string;
-}
-
-function fmtDate(ts?: string): string {
+function fmtDate(ts?: Timestamp): string {
   if (!ts) return '-';
-  try { return new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }); }
-  catch { return ts; }
+  return timestampDate(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
 const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -74,7 +68,7 @@ const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [isDark, setIsDark] = useState(true);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
+  const [userInfo, setUserInfo] = useState<User | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [userPopupOpen, setUserPopupOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -94,10 +88,10 @@ const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   // Fetch current user on mount
   useEffect(() => {
-    const token = document.cookie.match(/hades_token=([^;]+)/)?.[1];
-    if (!token) return;
-    rpcFetch<{ user: UserInfo }>('/hades.api.authorization.v1.Authorization/UserBySession', {})
-      .then(data => { if (data?.user) setUserInfo(data.user); })
+    // The session cookie is HttpOnly, so ask isSignedIn instead of reading it.
+    if (!isSignedIn()) return;
+    client(Authorization).userBySession({})
+      .then(data => { if (data.user) setUserInfo(data.user); })
       .catch(() => {});
   }, []);
 
@@ -131,7 +125,7 @@ const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const doLogout = async () => {
     // Revoke server-side first, then clear the cookie. The order matters: the
     // proxy reads the cookie to authenticate the Logout call.
-    await rpcFetch('/hades.api.auth.v1.AuthenticationService/Logout', {}).catch(() => {});
+    await client(AuthenticationService).logout({}).catch(() => {});
     await clearAuth();
     setIsAuthenticated(false);
     router.push('/login');

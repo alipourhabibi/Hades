@@ -3,6 +3,7 @@ package identity
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	registrypbv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1connect "github.com/alipourhabibi/Hades/api/gen/api/identity/v1/identityv1connect"
+	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/server"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
@@ -74,16 +76,21 @@ type Handler struct {
 	moduleDB   moduledb.Storage
 	authz      orgAuthz
 	uow        db.UnitOfWork
+	// reservedOwners are names only a superadmin may give an organisation.
+	reservedOwners config.OwnerNames
+	superAdmins    []string
 }
 
 func NewHandler(deps *server.Dependencies) *Handler {
 	return &Handler{
-		logger:     deps.Logger,
-		userDB:     deps.UserDB,
-		orgStorage: deps.OrgDB,
-		moduleDB:   deps.ModuleDB,
-		authz:      deps.Authorization,
-		uow:        deps.UoW,
+		logger:         deps.Logger,
+		userDB:         deps.UserDB,
+		orgStorage:     deps.OrgDB,
+		moduleDB:       deps.ModuleDB,
+		authz:          deps.Authorization,
+		uow:            deps.UoW,
+		reservedOwners: deps.ReservedOwnerNames,
+		superAdmins:    deps.SuperAdmins,
 	}
 }
 
@@ -330,6 +337,12 @@ func (h *Handler) CreateOrg(ctx context.Context, in *connect.Request[registrypbv
 	// An organisation is an owner, so it carries buf's owner name rule too.
 	if err := constants.ValidateOwnerName(in.Msg.Name); err != nil {
 		return nil, connerr.InvalidArgument("organization " + err.Error())
+	}
+	// A reserved name is for the operator. The superadmin list holds
+	// usernames, the same subjects the policy checks. The message is the
+	// built-in one, so a caller cannot tell the two lists apart.
+	if h.reservedOwners.Has(in.Msg.Name) && !slices.Contains(h.superAdmins, caller.Username) {
+		return nil, connerr.InvalidArgument("organization name is reserved")
 	}
 
 	// The org row, the creator's admin membership (written by Create) and the

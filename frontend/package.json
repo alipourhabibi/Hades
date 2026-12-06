@@ -28,6 +28,7 @@
     "brace-expansion": ">=2.0.1"
   },
   "devDependencies": {
+    "@bufbuild/protoc-gen-es": "^2.17.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

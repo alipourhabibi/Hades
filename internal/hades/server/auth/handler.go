@@ -51,6 +51,7 @@ type Server struct {
 	emailSender          *email.Sender
 	authCfg              config.AuthConfig
 	registryHost         string
+	reservedOwners       config.OwnerNames
 	apiTokenDB           apitoken.Storage
 	oauthIdentityDB      oauthidentity.Storage
 	oauthCfg             config.OAuthConfig
@@ -78,6 +79,7 @@ func NewServer(deps *server.Dependencies) *Server {
 		emailSender:          deps.EmailSender,
 		authCfg:              deps.AuthConfig,
 		registryHost:         deps.RegistryHost,
+		reservedOwners:       deps.ReservedOwnerNames,
 		apiTokenDB:           deps.APITokenDB,
 		oauthIdentityDB:      deps.OAuthIdentityDB,
 		oauthCfg:             deps.OAuthConfig,

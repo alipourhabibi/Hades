@@ -9,7 +9,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 
 	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/apitoken"
@@ -197,10 +197,12 @@ func NewSQLite(cfg config.Config, logger *log.LoggerWrapper) (Store, error) {
 	if path == ":memory:" {
 		dsn = "file::memory:?mode=memory&cache=shared&" + pragmas
 	}
-	sqlDB, err := sql.Open("sqlite", dsn)
+	// The connector keeps each connection's prepared statements. See stmtcache.go.
+	conn, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("db: sqlite: open: %w", err)
 	}
+	sqlDB := sql.OpenDB(stmtConnector{inner: conn})
 
 	// SQLite serialises writes at the file level. Allowing the pool to open many
 	// connections converts that into SQLITE_BUSY errors under load rather than

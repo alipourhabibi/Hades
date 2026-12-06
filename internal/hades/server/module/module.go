@@ -50,7 +50,7 @@ type orgStorage interface {
 // moduleStorage is the subset of ModuleStorage used by the Server.
 type moduleStorage interface {
 	GetModulesByRefs(ctx context.Context, refs ...*registrypbv1.ModuleRef) ([]*registrypbv1.Module, error)
-	ListVisibleModules(ctx context.Context, ownerUsername, subject, subjectID string, limit, offset int) ([]*registrypbv1.Module, error)
+	ListVisibleModules(ctx context.Context, ownerUsername, query, subject, subjectID string, limit, offset int) ([]*registrypbv1.Module, error)
 	GetModuleByOwnerAndName(ctx context.Context, owner, name string) (*registrypbv1.Module, error)
 	Create(ctx context.Context, name, ownerId string, visibility registrypbv1.ModuleVisibility, state registrypbv1.ModuleState, description, url, defaultLabelName, defaultBranch string, lintPreset registrypbv1.LintPreset, breakingEnabled bool) (*registrypbv1.Module, error)
 	Update(ctx context.Context, req *registrypbv1.UpdateModuleRequest) (*registrypbv1.Module, error)
@@ -134,11 +134,15 @@ func (s *Server) ListModules(ctx context.Context, in *connect.Request[registrypb
 		subject, subjectID = user.Username, user.Id
 	}
 
+	// Names are stored lowercase, so a lowercase query matches the same way on
+	// both backends.
+	query := strings.ToLower(strings.TrimSpace(in.Msg.Query))
+
 	visible := make([]*registrypbv1.Module, 0, pageSize)
 	scanOffset := offset
 	exhausted := false
 	for batch := 0; batch < maxListScanBatches && len(visible) < pageSize; batch++ {
-		modules, err := s.moduleDBStorage.ListVisibleModules(ctx, in.Msg.Owner, subject, subjectID, pageSize, scanOffset)
+		modules, err := s.moduleDBStorage.ListVisibleModules(ctx, in.Msg.Owner, query, subject, subjectID, pageSize, scanOffset)
 		if err != nil {
 			s.logger.Error("failed to list modules", "error", err, "procedure", "ListModules", "user_id", userID)
 			return nil, connerr.FromDB(err)
@@ -298,7 +302,10 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 	if s.registryHost != "" {
 		bsrName = s.registryHost + "/" + moduleFullName
 	}
-	bufYAML := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\nlint:\n  use:\n    - %s\n", bsrName, lintPresetToRule(lintPreset))
+	bufYAML := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\n", bsrName)
+	if rule := lintPresetToRule(lintPreset); rule != "" {
+		bufYAML += "lint:\n  use:\n    - " + rule + "\n"
+	}
 	if breakingEnabled {
 		bufYAML += "breaking:\n  use:\n    - FILE\n"
 	}
@@ -535,8 +542,12 @@ func (s *Server) UpdateModule(ctx context.Context, in *connect.Request[registryp
 	}, nil
 }
 
+// lintPresetToRule gives the buf lint category for a preset. NONE gives "",
+// which means no lint block.
 func lintPresetToRule(p registrypbv1.LintPreset) string {
 	switch p {
+	case registrypbv1.LintPreset_LINT_PRESET_NONE:
+		return ""
 	case registrypbv1.LintPreset_LINT_PRESET_BASIC:
 		return "BASIC"
 	case registrypbv1.LintPreset_LINT_PRESET_MINIMAL:

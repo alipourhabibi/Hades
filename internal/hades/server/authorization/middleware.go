@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
+	"github.com/alipourhabibi/Hades/internal/hades/sessioncache"
 	sessiondb "github.com/alipourhabibi/Hades/internal/hades/storage/db/session"
 	utilscrypto "github.com/alipourhabibi/Hades/utils/crypto"
 	"github.com/google/uuid"
@@ -155,6 +156,9 @@ var sessionOnlyProcedures = map[string]bool{
 var patOnlyProcedures = map[string]bool{
 	"/buf.registry.module.v1.UploadService/Upload":             true,
 	"/buf.alpha.registry.v1alpha1.AuthnService/GetCurrentUser": true,
+	// `buf registry whoami`. The CLI sends its token, and the browser has
+	// the hades.api services for the same data.
+	"/buf.registry.owner.v1.UserService/GetCurrentUser": true,
 }
 
 // isNotFound reports whether err is a "row not found" from the PostgreSQL
@@ -281,7 +285,7 @@ const (
 // degrading one endpoint. The tradeoff is defensible here and not there
 // because the secret it guards is a 256-bit token rather than a password or a
 // six-digit code: this limit exists to bound work, not to bound guessing.
-// See internal/hades/server/auth/ratelimit.go and docs2/adr/010.
+// See internal/hades/server/auth/ratelimit.go and docs/adr/010.
 func (s *Server) limitBearerAttempts(ctx context.Context, peer, procedure string) error {
 	if s.cache == nil {
 		return nil
@@ -322,28 +326,21 @@ func (s *Server) resolveSession(ctx context.Context, rawToken, procedure string)
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("session store not configured"))
 	}
 	tokenHash := utilscrypto.HashToken(rawToken)
-	sess, err := s.sessionStorage.GetByTokenHash(ctx, tokenHash)
+	// One lookup for the session, the user and the email state. With the
+	// session cache on it is served from the cache; see sessioncache.
+	a, err := sessioncache.Lookup(ctx, s.sessionStorage, s.userStorage, tokenHash)
 	if err != nil {
+		// A database failure is not "the token is bad". Reporting one as the
+		// other told every caller their credential was bad during an outage.
 		if !isNotFound(err) {
 			s.logger.Error("auth interceptor: session store error", "error", err, "procedure", procedure)
 			return nil, connect.NewError(connect.CodeUnavailable, errors.New("authentication service unavailable"))
 		}
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid token"))
 	}
-	if err := s.validateSessionChecks(ctx, sess, procedure); err != nil {
+	sess, fullUser := a.Session, a.User
+	if err := s.validateSessionChecks(ctx, sess, a.EmailVerifiedAt, procedure); err != nil {
 		return nil, err
-	}
-	fullUser, err := s.userStorage.GetByID(ctx, sess.UserID)
-	if err != nil {
-		// A database failure is not "the user does not exist". Reporting one as
-		// the other told every caller their credential was bad during an
-		// outage, and did so with a different code than the same failure
-		// produces elsewhere in this file.
-		if !isNotFound(err) {
-			s.logger.Error("auth interceptor: user store error", "error", err, "procedure", procedure)
-			return nil, connect.NewError(connect.CodeUnavailable, errors.New("authentication service unavailable"))
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid token"))
 	}
 	if err := s.checkUserState(fullUser, procedure); err != nil {
 		return nil, err
@@ -509,22 +506,14 @@ func (s *Server) UserFromToken(ctx context.Context, rawToken string) (*identityv
 // validateSessionChecks runs all security checks for a session token. Fails
 // closed: any DB error during status lookup rejects the request rather than
 // allowing it through.
-func (s *Server) validateSessionChecks(ctx context.Context, sess *sessiondb.SessionRow, procedure string) error {
+func (s *Server) validateSessionChecks(ctx context.Context, sess *sessiondb.SessionRow, emailVerifiedAt *time.Time, procedure string) error {
 	if sess.RevokedAt != nil {
 		return connect.NewError(connect.CodeUnauthenticated, errors.New("session revoked"))
 	}
 	if time.Now().After(sess.IdleExpiresAt) || time.Now().After(sess.AbsoluteExpiresAt) {
 		return connect.NewError(connect.CodeUnauthenticated, errors.New("session expired"))
 	}
-	af, err := s.userStorage.GetAuthFieldsByID(ctx, sess.UserID)
-	if err != nil {
-		if !isNotFound(err) {
-			s.logger.Error("auth interceptor: user store error", "error", err, "procedure", procedure)
-			return connect.NewError(connect.CodeUnavailable, errors.New("authentication service unavailable"))
-		}
-		return connect.NewError(connect.CodeUnauthenticated, errors.New("could not verify account status"))
-	}
-	if af.EmailVerifiedAt == nil && !emailUnverifiedAllowed[procedure] {
+	if emailVerifiedAt == nil && !emailUnverifiedAllowed[procedure] {
 		return connect.NewError(connect.CodeUnauthenticated, errors.New("email not verified"))
 	}
 	if !sess.TOTPVerified && !totpPendingAllowed[procedure] {

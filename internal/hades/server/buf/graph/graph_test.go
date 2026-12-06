@@ -8,6 +8,7 @@ import (
 	modulev1 "buf.build/gen/go/bufbuild/registry/protocolbuffers/go/buf/registry/module/v1"
 	"connectrpc.com/connect"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/internal/hades/server/buf/bufref"
 	"github.com/alipourhabibi/Hades/internal/hades/server/commit"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/resource"
@@ -38,11 +39,11 @@ func (f *fakeResourceResolver) ResolveType(_ context.Context, _ string) (resourc
 }
 
 func newServer(h graphProvider) *Server {
-	return &Server{handler: h, resolver: &fakeResourceResolver{rt: resource.ResourceTypeCommit}}
+	return newServerWithResolver(h, &fakeResourceResolver{rt: resource.ResourceTypeCommit})
 }
 
-func newServerWithResolver(h graphProvider, r resourceResolver) *Server {
-	return &Server{handler: h, resolver: r}
+func newServerWithResolver(h graphProvider, r bufref.TypeResolver) *Server {
+	return &Server{handler: h, refs: bufref.New(r, nil, nil, nil)}
 }
 
 func resourceRef(owner, module string) *modulev1.ResourceRef {
