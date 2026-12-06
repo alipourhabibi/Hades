@@ -5,6 +5,15 @@ import (
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 )
 
+// ToUploadResponsePB builds the Upload reply, one commit per pushed module.
+func ToUploadResponsePB(in []*registryv1.Commit) (*modulev1.UploadResponse, error) {
+	commits, err := toCommitsPB(in)
+	if err != nil {
+		return nil, err
+	}
+	return &modulev1.UploadResponse{Commits: commits}, nil
+}
+
 // FromUploadContentPB converts a single buf.build upload content item to the internal type.
 func FromUploadContentPB(in *modulev1.UploadRequest_Content) *registryv1.UploadRequestContent {
 	if in == nil {

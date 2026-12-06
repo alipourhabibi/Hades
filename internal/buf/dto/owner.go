@@ -19,12 +19,11 @@ import (
 // not a buf User with a different type, it is a buf Organization, which is the
 // other arm of the oneof.
 func ToBufOwnerPB(in *identityv1.User) (*ownerv1.Owner, error) {
-	id, err := bufid.TrimRequired(in.GetId())
-	if err != nil {
-		return nil, connerr.InternalCause("owner id is not a uuid: "+in.GetId(), err)
-	}
-
 	if in.GetType() == identityv1.UserType_USER_TYPE_ORGANIZATION {
+		id, err := bufid.TrimRequired(in.GetId())
+		if err != nil {
+			return nil, connerr.InternalCause("owner id is not a uuid: "+in.GetId(), err)
+		}
 		return &ownerv1.Owner{
 			Value: &ownerv1.Owner_Organization{
 				Organization: &ownerv1.Organization{
@@ -47,27 +46,61 @@ func ToBufOwnerPB(in *identityv1.User) (*ownerv1.Owner, error) {
 		}, nil
 	}
 
-	return &ownerv1.Owner{
-		Value: &ownerv1.Owner_User{
-			User: &ownerv1.User{
-				Id:          id,
-				CreateTime:  in.GetCreateTime(),
-				UpdateTime:  in.GetUpdateTime(),
-				Name:        in.GetUsername(),
-				Description: in.GetDescription(),
-				Url:         in.GetUrl(),
-				// Every human account here is a person. Hades has no bot or
-				// system accounts, so there is nothing to map onto the other
-				// two members.
-				Type:               ownerv1.UserType_USER_TYPE_STANDARD,
-				State:              toBufUserState(in.GetState()),
-				VerificationStatus: ownerv1.UserVerificationStatus_USER_VERIFICATION_STATUS_UNVERIFIED,
-				// Instance admins are opa.superAdmins in the config, which this
-				// mapping cannot see. MEMBER would call an admin a regular
-				// member. The field is not required, so unspecified is honest.
-				UserInstanceRole: ownerv1.UserInstanceRole_USER_INSTANCE_ROLE_UNSPECIFIED,
-			},
-		},
+	user, err := toBufUserPB(in)
+	if err != nil {
+		return nil, err
+	}
+	return &ownerv1.Owner{Value: &ownerv1.Owner_User{User: user}}, nil
+}
+
+// ToGetOwnersResponsePB builds the GetOwners reply, in the order given.
+// buf reads the owners by position.
+func ToGetOwnersResponsePB(in []*identityv1.User) (*ownerv1.GetOwnersResponse, error) {
+	owners := make([]*ownerv1.Owner, 0, len(in))
+	for _, u := range in {
+		o, err := ToBufOwnerPB(u)
+		if err != nil {
+			return nil, err
+		}
+		owners = append(owners, o)
+	}
+	return &ownerv1.GetOwnersResponse{Owners: owners}, nil
+}
+
+// ToGetCurrentUserResponsePB builds the UserService.GetCurrentUser reply,
+// which `buf registry whoami` reads. It uses the same mapping as GetOwners,
+// so the two never disagree about a user.
+func ToGetCurrentUserResponsePB(in *identityv1.User) (*ownerv1.GetCurrentUserResponse, error) {
+	user, err := toBufUserPB(in)
+	if err != nil {
+		return nil, err
+	}
+	return &ownerv1.GetCurrentUserResponse{User: user}, nil
+}
+
+// toBufUserPB maps a Hades account to buf's User.
+func toBufUserPB(in *identityv1.User) (*ownerv1.User, error) {
+	id, err := bufid.TrimRequired(in.GetId())
+	if err != nil {
+		return nil, connerr.InternalCause("owner id is not a uuid: "+in.GetId(), err)
+	}
+	return &ownerv1.User{
+		Id:          id,
+		CreateTime:  in.GetCreateTime(),
+		UpdateTime:  in.GetUpdateTime(),
+		Name:        in.GetUsername(),
+		Description: in.GetDescription(),
+		Url:         in.GetUrl(),
+		// Every human account here is a person. Hades has no bot or
+		// system accounts, so there is nothing to map onto the other
+		// two members.
+		Type:               ownerv1.UserType_USER_TYPE_STANDARD,
+		State:              toBufUserState(in.GetState()),
+		VerificationStatus: ownerv1.UserVerificationStatus_USER_VERIFICATION_STATUS_UNVERIFIED,
+		// Instance admins are opa.superAdmins in the config, which this
+		// mapping cannot see. MEMBER would call an admin a regular
+		// member. The field is not required, so unspecified is honest.
+		UserInstanceRole: ownerv1.UserInstanceRole_USER_INSTANCE_ROLE_UNSPECIFIED,
 	}, nil
 }
 

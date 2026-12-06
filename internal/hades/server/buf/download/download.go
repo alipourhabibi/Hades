@@ -94,16 +94,9 @@ func (s *Server) Download(ctx context.Context, req *connect.Request[modulev1.Dow
 			"asked for %d resources, found %d", len(req.Msg.GetValues()), len(contents)))
 	}
 
-	contentsResp := make([]*modulev1.DownloadResponse_Content, 0, len(contents))
-	for _, d := range contents {
-		c, err := dto.ToContentPB(d)
-		if err != nil {
-			return nil, err
-		}
-		contentsResp = append(contentsResp, c)
+	resp, err := dto.ToDownloadResponsePB(contents)
+	if err != nil {
+		return nil, err
 	}
-
-	return &connect.Response[modulev1.DownloadResponse]{
-		Msg: &modulev1.DownloadResponse{Contents: contentsResp},
-	}, nil
+	return connect.NewResponse(resp), nil
 }

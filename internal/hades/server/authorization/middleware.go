@@ -156,6 +156,9 @@ var sessionOnlyProcedures = map[string]bool{
 var patOnlyProcedures = map[string]bool{
 	"/buf.registry.module.v1.UploadService/Upload":             true,
 	"/buf.alpha.registry.v1alpha1.AuthnService/GetCurrentUser": true,
+	// `buf registry whoami`. The CLI sends its token, and the browser has
+	// the hades.api services for the same data.
+	"/buf.registry.owner.v1.UserService/GetCurrentUser": true,
 }
 
 // isNotFound reports whether err is a "row not found" from the PostgreSQL

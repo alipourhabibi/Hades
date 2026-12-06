@@ -22,6 +22,7 @@ import (
 	bufmodules "github.com/alipourhabibi/Hades/internal/hades/server/buf/modules"
 	"github.com/alipourhabibi/Hades/internal/hades/server/buf/owner"
 	"github.com/alipourhabibi/Hades/internal/hades/server/buf/upload"
+	"github.com/alipourhabibi/Hades/internal/hades/server/buf/user"
 	commitsvc "github.com/alipourhabibi/Hades/internal/hades/server/commit"
 	contentsvc "github.com/alipourhabibi/Hades/internal/hades/server/content"
 	identitysvc "github.com/alipourhabibi/Hades/internal/hades/server/identity"
@@ -69,6 +70,7 @@ type SchemaRegistryServerSet struct {
 	BufGraphServer      *bufgraph.Server
 	BufDownloadServer   *bufdownload.Server
 	BufOwnerServer      *bufowner.Server
+	BufUserServer       *bufuser.Server
 	BufAlphaAuthnServer *bufauthn.Server
 	GoProxyHandler      *goproxy.Handler
 	SDKBackend          sdkstorage.Backend
@@ -215,6 +217,7 @@ func NewServer(ctx context.Context, c *config.Config) (*SchemaRegistryServer, er
 		BufGraphServer:      bufgraph.NewServer(deps),
 		BufDownloadServer:   bufdownload.NewServer(deps),
 		BufOwnerServer:      bufowner.NewServer(deps),
+		BufUserServer:       bufuser.NewServer(deps),
 		BufAlphaAuthnServer: bufauthn.NewServer(deps),
 		GoProxyHandler:      goproxy.NewHandler(deps, c.Server.RegistryHost),
 		SDKBackend:          sdkBackend,

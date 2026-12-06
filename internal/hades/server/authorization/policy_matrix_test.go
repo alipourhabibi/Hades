@@ -170,6 +170,12 @@ func matrix() []policyRow {
 		{modulev1connect.ModuleServiceUpdateModulesProcedure, credAny, guardUnimplemented, "native UpdateModule is the supported route"},
 		{modulev1connect.ModuleServiceDeleteModulesProcedure, credAny, guardUnimplemented, "module deletion is not implemented anywhere"},
 		{modulev1connect.CommitServiceListCommitsProcedure, credAny, guardUnimplemented, "not implemented by the adapter; see ModuleService/ListModules"},
+		{ownerv1connect.UserServiceGetCurrentUserProcedure, credPAT, guardSelf, "buf registry whoami"},
+		{ownerv1connect.UserServiceGetUsersProcedure, credAny, guardUnimplemented, "GetOwners is the supported lookup"},
+		{ownerv1connect.UserServiceListUsersProcedure, credAny, guardUnimplemented, ""},
+		{ownerv1connect.UserServiceCreateUsersProcedure, credAny, guardUnimplemented, "use AuthenticationService.Register"},
+		{ownerv1connect.UserServiceUpdateUsersProcedure, credAny, guardUnimplemented, ""},
+		{ownerv1connect.UserServiceDeleteUsersProcedure, credAny, guardUnimplemented, ""},
 		{registryv1alpha1connect.AuthnServiceGetCurrentUserProcedure, credPAT, guardSelf, "the buf CLI login handshake"},
 		{registryv1alpha1connect.AuthnServiceGetCurrentUserSubjectProcedure, credAny, guardUnimplemented, ""},
 	}

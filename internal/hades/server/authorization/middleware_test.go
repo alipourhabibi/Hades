@@ -108,6 +108,12 @@ func knownProcedures() map[string]bool {
 		modulev1connect.DownloadServiceDownloadProcedure,
 		modulev1connect.UploadServiceUploadProcedure,
 		ownerv1connect.OwnerServiceGetOwnersProcedure,
+		ownerv1connect.UserServiceGetUsersProcedure,
+		ownerv1connect.UserServiceGetCurrentUserProcedure,
+		ownerv1connect.UserServiceListUsersProcedure,
+		ownerv1connect.UserServiceCreateUsersProcedure,
+		ownerv1connect.UserServiceUpdateUsersProcedure,
+		ownerv1connect.UserServiceDeleteUsersProcedure,
 		registryv1alpha1connect.AuthnServiceGetCurrentUserProcedure,
 		registryv1alpha1connect.AuthnServiceGetCurrentUserSubjectProcedure,
 	}

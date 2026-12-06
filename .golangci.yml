@@ -73,9 +73,10 @@ linters:
       # everywhere else. Across the whole tree it is noise; in that one package
       # a missing field is the defect.
       #
-      # That package builds the buf.registry messages. When one of those
-      # messages gains a field, nobody writes a line for it and the wire
-      # silently carries a zero. E2E-036 was that, for seven id fields at once.
+      # That package builds every buf message, and a test in it fails when one
+      # is built anywhere else. When one of those messages gains a field,
+      # nobody writes a line for it and the wire silently carries a zero. That
+      # happened once, to seven id fields at once.
       # A build failure is the only thing that catches a statement nobody wrote.
       #
       # bufbuild solve the same problem the same way, on the file where they

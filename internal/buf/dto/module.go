@@ -1,12 +1,14 @@
 // Package dto converts between Hades types and the buf.build registry wire
 // types.
 //
-// This package is the only place a buf.registry message is built. Two rules
-// hold here and nowhere else:
+// This package is the only place a buf message is built, replies included.
+// TestBufMessagesAreBuiltOnlyInDTO fails the build when one is built anywhere
+// else. Two rules hold here and nowhere else:
 //
-//  1. Every id goes through bufid. Never assign an id straight across. The
-//     buf protocol wants 32 hex characters and Hades uses the hyphenated form,
-//     and applying that rule to one field out of seven is what E2E-036 was.
+//  1. Every buf.registry id goes through bufid. Never assign an id straight
+//     across. The buf protocol wants 32 hex characters and Hades uses the
+//     hyphenated form. Once the rule was applied to one field out of seven,
+//     and buf rejected the other six.
 //  2. exhaustruct is enabled for this package in .golangci.yml. A buf message
 //     that gains a field fails the build here until someone writes a line for
 //     it, rather than going out as a zero value.
@@ -18,6 +20,19 @@ import (
 	"github.com/alipourhabibi/Hades/internal/buf/bufid"
 	"github.com/alipourhabibi/Hades/utils/connerr"
 )
+
+// ToGetModulesResponsePB builds the GetModules reply, in the order given.
+func ToGetModulesResponsePB(in []*registryv1.Module) (*modulev1.GetModulesResponse, error) {
+	modules := make([]*modulev1.Module, 0, len(in))
+	for _, mod := range in {
+		m, err := ToBufModulePB(mod)
+		if err != nil {
+			return nil, err
+		}
+		modules = append(modules, m)
+	}
+	return &modulev1.GetModulesResponse{Modules: modules}, nil
+}
 
 // ToBufModulePB converts an internal Module to the buf.build wire type.
 func ToBufModulePB(in *registryv1.Module) (*modulev1.Module, error) {

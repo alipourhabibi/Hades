@@ -54,21 +54,20 @@ func (s *Server) GetOwners(
 	req *connect.Request[ownerv1.GetOwnersRequest],
 ) (*connect.Response[ownerv1.GetOwnersResponse], error) {
 	refs := req.Msg.GetOwnerRefs()
-	owners := make([]*ownerv1.Owner, 0, len(refs))
-
+	accounts := make([]*identityv1.User, 0, len(refs))
 	for _, ref := range refs {
 		account, err := s.lookup(ctx, ref)
 		if err != nil {
 			return nil, err
 		}
-		owner, err := dto.ToBufOwnerPB(account)
-		if err != nil {
-			return nil, err
-		}
-		owners = append(owners, owner)
+		accounts = append(accounts, account)
 	}
 
-	return connect.NewResponse(&ownerv1.GetOwnersResponse{Owners: owners}), nil
+	resp, err := dto.ToGetOwnersResponsePB(accounts)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(resp), nil
 }
 
 // lookup resolves one ref, by id or by name.

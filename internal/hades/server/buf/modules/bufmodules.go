@@ -49,16 +49,9 @@ func (s *Server) GetModules(ctx context.Context, req *connect.Request[modulev1.G
 		return nil, err
 	}
 
-	responseModules := make([]*modulev1.Module, 0, len(modules))
-	for _, mod := range modules {
-		m, err := dto.ToBufModulePB(mod)
-		if err != nil {
-			return nil, err
-		}
-		responseModules = append(responseModules, m)
+	resp, err := dto.ToGetModulesResponsePB(modules)
+	if err != nil {
+		return nil, err
 	}
-
-	return &connect.Response[modulev1.GetModulesResponse]{
-		Msg: &modulev1.GetModulesResponse{Modules: responseModules},
-	}, nil
+	return connect.NewResponse(resp), nil
 }

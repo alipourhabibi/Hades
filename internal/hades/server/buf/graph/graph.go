@@ -84,12 +84,9 @@ func (s *Server) GetGraph(ctx context.Context, req *connect.Request[modulev1.Get
 		return nil, err
 	}
 
-	graph, err := dto.ToBufGraphPB(&dto.Graph{Commits: result.Commits, Edges: result.Edges})
+	resp, err := dto.ToGetGraphResponsePB(&dto.Graph{Commits: result.Commits, Edges: result.Edges})
 	if err != nil {
 		return nil, err
 	}
-
-	return &connect.Response[modulev1.GetGraphResponse]{
-		Msg: &modulev1.GetGraphResponse{Graph: graph},
-	}, nil
+	return connect.NewResponse(resp), nil
 }
