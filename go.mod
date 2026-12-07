@@ -3,8 +3,8 @@ module github.com/alipourhabibi/Hades
 go 1.26.0
 
 require (
-	buf.build/gen/go/bufbuild/buf/connectrpc/go v1.21.1-20261201233151-23da74480464.1
-	buf.build/gen/go/bufbuild/buf/protocolbuffers/go v1.36.12-20261201233151-23da74480464.2
+	buf.build/gen/go/bufbuild/buf/connectrpc/go v1.21.1-20261203184300-74c74e3d4d29.1
+	buf.build/gen/go/bufbuild/buf/protocolbuffers/go v1.36.12-20261203184300-74c74e3d4d29.2
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2
 	buf.build/gen/go/bufbuild/registry/connectrpc/go v1.21.1-20261130185104-c1d976dac25f.1
 	buf.build/gen/go/bufbuild/registry/protocolbuffers/go v1.36.12-20261130185104-c1d976dac25f.2
