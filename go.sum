@@ -1,7 +1,7 @@
-buf.build/gen/go/bufbuild/buf/connectrpc/go v1.21.1-20261201233151-23da74480464.1 h1:bxKEGBVY28TPCws1Yf29o3z4QwaFuy+vTUa0Vf/5OZ4=
-buf.build/gen/go/bufbuild/buf/connectrpc/go v1.21.1-20261201233151-23da74480464.1/go.mod h1:EIm6is2WctaxrFT4UjHxzbMvnh28IvhplaiUizD1Hyg=
-buf.build/gen/go/bufbuild/buf/protocolbuffers/go v1.36.12-20261201233151-23da74480464.2 h1:CMIV6wlKxTTXgbkBRSHXpuRxyAmeqBZG5+d/iwtI3z0=
-buf.build/gen/go/bufbuild/buf/protocolbuffers/go v1.36.12-20261201233151-23da74480464.2/go.mod h1:z9sbKYP7pwzBvLtb+EuEjclFBe8X6ai4m8Xcjqgw/ZM=
+buf.build/gen/go/bufbuild/buf/connectrpc/go v1.21.1-20261203184300-74c74e3d4d29.1 h1:46RPjiyDEMcZTspg34nW3b9GvQxjMSAFo13EzYI1WTQ=
+buf.build/gen/go/bufbuild/buf/connectrpc/go v1.21.1-20261203184300-74c74e3d4d29.1/go.mod h1:LaTkZgzbjXaf62vUydMsgopUeqo8INlSB1MtWG//ukQ=
+buf.build/gen/go/bufbuild/buf/protocolbuffers/go v1.36.12-20261203184300-74c74e3d4d29.2 h1:HStNLsrk/Ta3X46wrFPnnnw3iIE8DCgBIjW0FBw+aQM=
+buf.build/gen/go/bufbuild/buf/protocolbuffers/go v1.36.12-20261203184300-74c74e3d4d29.2/go.mod h1:z9sbKYP7pwzBvLtb+EuEjclFBe8X6ai4m8Xcjqgw/ZM=
 buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2 h1:NbnlmV26O7oZ1iM5tsCI+GEx+3ZSdrhvnKQ/eWSrLiY=
 buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2/go.mod h1:TCt1lluMFnctISJXvkIQ4x3ABrPuUKCWKyjKdkJNBpw=
 buf.build/gen/go/bufbuild/registry/connectrpc/go v1.21.1-20261130185104-c1d976dac25f.1 h1:Ucg79rNnAV2I/e5PA6UZF4+GfYZKN7SkbUCcs5KjAPY=
