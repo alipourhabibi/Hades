@@ -51,6 +51,9 @@ jobs:
       # wants an error passes on the wrong one.
       - name: Set up buf
         uses: bufbuild/buf-setup-action@v1
+        with:
+          # Without a token the action's GitHub API call hits the shared anonymous rate limit.
+          github_token: ${{ github.token }}
 
       - name: Check go.mod is tidy
         run: go mod tidy -diff
@@ -116,6 +119,9 @@ jobs:
           # buf breaking compares against the merge base, which needs history.
           fetch-depth: 0
       - uses: bufbuild/buf-setup-action@v1
+        with:
+          # Without a token the action's GitHub API call hits the shared anonymous rate limit.
+          github_token: ${{ github.token }}
       - name: buf lint
         run: buf lint
         working-directory: api
