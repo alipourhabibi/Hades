@@ -26,6 +26,7 @@ func newCIRunDB(t *testing.T) *sql.DB {
 			lint_passed     INTEGER NOT NULL DEFAULT 0,
 			breaking_passed INTEGER NOT NULL DEFAULT 0,
 			breaking_ran    INTEGER NOT NULL DEFAULT 0,
+			lint_ran        INTEGER NOT NULL DEFAULT 0,
 			lint_errors     TEXT NOT NULL DEFAULT '[]',
 			breaking_errors TEXT NOT NULL DEFAULT '[]',
 			created_at      DATETIME NOT NULL DEFAULT (datetime('now')),
@@ -41,9 +42,10 @@ func TestCreateThenGet(t *testing.T) {
 	store := NewCIRun(db)
 	ctx := context.Background()
 
-	created, err := store.Create(ctx, cirun.CreateParams{ModuleID: "m-1", CommitHash: "abcdef123456", LintPassed: true, BreakingPassed: true, BreakingRan: true, LintErrors: nil, BreakingErrors: nil})
+	created, err := store.Create(ctx, cirun.CreateParams{ModuleID: "m-1", CommitHash: "abcdef123456", LintPassed: true, BreakingPassed: true, BreakingRan: true, LintRan: true, LintErrors: nil, BreakingErrors: nil})
 	require.NoError(t, err)
 	assert.True(t, created.LintPassed)
+	assert.True(t, created.LintRan)
 	assert.True(t, created.BreakingPassed)
 
 	got, err := store.GetByModuleAndCommit(ctx, "m-1", "abcdef123456")

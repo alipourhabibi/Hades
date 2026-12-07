@@ -1,0 +1,11 @@
+-- Record whether lint actually ran, like breaking_ran in 034.
+--
+-- A push with the NONE lint preset runs no lint but may run the breaking
+-- check. Its row needs to say lint did not run, so lint_passed alone cannot
+-- carry it.
+--
+-- Existing rows default to false. The oldest rows were written whether
+-- lint ran or not. Later rows were written only when lint ran, but nothing in
+-- the row says which era it is from. So false: true would invent an answer,
+-- the same reason 034 gave.
+ALTER TABLE ci_runs ADD COLUMN IF NOT EXISTS lint_ran BOOLEAN NOT NULL DEFAULT false;

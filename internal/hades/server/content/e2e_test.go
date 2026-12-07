@@ -27,6 +27,7 @@ import (
 	notificationdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/notification"
 	gitstorage "github.com/alipourhabibi/Hades/internal/hades/storage/git"
 	"github.com/alipourhabibi/Hades/internal/hades/testsupport"
+	"github.com/alipourhabibi/Hades/internal/proto/breaking"
 	"github.com/alipourhabibi/Hades/internal/proto/lint"
 )
 
@@ -52,6 +53,13 @@ type stack struct {
 // exercises lint skips itself when buf is absent.
 func newStack(t *testing.T, lintEnabled bool) *stack {
 	t.Helper()
+	return newStackWithBreaking(t, lintEnabled, false)
+}
+
+// newStackWithBreaking also wires the breaking checker when breakingEnabled is
+// set. It shells out to buf, like the linter.
+func newStackWithBreaking(t *testing.T, lintEnabled, breakingEnabled bool) *stack {
+	t.Helper()
 
 	env := testsupport.NewEnv(t)
 	ctx := context.Background()
@@ -75,9 +83,10 @@ func newStack(t *testing.T, lintEnabled bool) *stack {
 		UoW:            env.DB,
 		OPAEngine:      engine,
 		SDKConfig: config.SDKConfig{
-			Enabled:     true,
-			LintEnabled: lintEnabled,
-			BufBin:      "buf",
+			Enabled:         true,
+			LintEnabled:     lintEnabled,
+			BreakingEnabled: breakingEnabled,
+			BufBin:          "buf",
 			Generators: []config.GeneratorConfig{
 				{Language: "go", Plugin: "buf.build/protocolbuffers/go"},
 			},
@@ -85,6 +94,9 @@ func newStack(t *testing.T, lintEnabled bool) *stack {
 	}
 	if lintEnabled {
 		deps.ProtoLinter = lint.New("buf")
+	}
+	if breakingEnabled {
+		deps.BreakingChk = breaking.New("buf")
 	}
 
 	return &stack{
@@ -331,6 +343,7 @@ func TestPushRunsLintAndRecordsTheResult(t *testing.T) {
 	run, err := s.env.DB.CIRun().GetByModuleAndCommit(ctx, mod.Id, commits[0].CommitHash)
 	require.NoError(t, err, "a push that ran the checks records the result")
 	assert.True(t, run.LintPassed)
+	assert.True(t, run.LintRan)
 	// The server config here leaves breaking off, and the predecessor is the
 	// seed commit with no .proto file. No comparison ran, so the record must
 	// not claim one passed.
@@ -354,14 +367,14 @@ func TestPushRunsLintAndRecordsTheResult(t *testing.T) {
 }
 
 // A module with the NONE preset holds files it does not control, like an
-// upstream copy. The same layout the default preset refuses must push, and no
-// CI row may claim that lint passed.
+// upstream copy. The same layout the default preset refuses must push. No CI
+// row may claim that lint ran, but the breaking result is still recorded.
 func TestPushWithTheNonePresetRunsNoLint(t *testing.T) {
 	if _, err := exec.LookPath("buf"); err != nil {
 		t.Skip("buf binary not installed; lint and breaking checks cannot run")
 	}
 
-	s := newStack(t, true)
+	s := newStackWithBreaking(t, true, true)
 	_, ctx := s.user(t, "alice")
 	created, err := s.module.CreateModuleByName(ctx, connect.NewRequest(&registryv1.CreateModuleByNameRequest{
 		Name:       "upstream",
@@ -382,8 +395,26 @@ func TestPushWithTheNonePresetRunsNoLint(t *testing.T) {
 	}}))
 	require.NoError(t, err, "a layout the default preset refuses pushes with NONE")
 
+	// The predecessor is the seed with no .proto file, so neither check ran
+	// and there is nothing to record.
 	_, err = s.env.DB.CIRun().GetByModuleAndCommit(ctx, mod.Id, commits[0].CommitHash)
-	assert.Error(t, err, "no CI row, because lint did not run")
+	assert.Error(t, err, "no CI row, because no check ran")
+
+	// The second push has a predecessor, so breaking runs and its row goes in.
+	commits, err = s.upload.Upload(ctx, uploadReq([]*registryv1.UploadRequestContent{{
+		ModuleRef: &registryv1.ModuleRef{Owner: "alice", Module: "upstream"},
+		Files: []*registryv1.File{
+			{Path: "wrong/place/b.proto", Content: []byte(protoFile("totally.unrelated"))},
+			{Path: "wrong/place/c.proto", Content: []byte(protoFile("also.unrelated"))},
+		},
+	}}))
+	require.NoError(t, err)
+	run, err := s.env.DB.CIRun().GetByModuleAndCommit(ctx, mod.Id, commits[0].CommitHash)
+	require.NoError(t, err, "breaking ran, so the row is written")
+	assert.False(t, run.LintRan)
+	assert.False(t, run.LintPassed, "lint_passed is a claim about a lint that ran")
+	assert.True(t, run.BreakingRan)
+	assert.True(t, run.BreakingPassed)
 }
 
 // --- helpers ---------------------------------------------------------------

@@ -1,0 +1,1 @@
+ALTER TABLE ci_runs DROP COLUMN IF EXISTS lint_ran;

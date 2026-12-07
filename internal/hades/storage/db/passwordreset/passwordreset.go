@@ -3,10 +3,15 @@ package passwordreset
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"github.com/alipourhabibi/Hades/utils/connerr"
 	"github.com/google/uuid"
 )
+
+// ErrNotFound is returned by GetByTokenHash when no token has that hash.
+var ErrNotFound = fmt.Errorf("password reset token: %w", connerr.ErrNotFound)
 
 // Storage is the domain interface for password reset persistence.
 type Storage interface {

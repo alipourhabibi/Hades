@@ -36,7 +36,8 @@ func (s *Server) requirePassword(ctx context.Context, user *identityv1.User, pas
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(af.PasswordHash), []byte(password)); err != nil {
 		s.logger.Warn("password re-authentication failed", "procedure", procedure, "user_id", user.Id)
-		return connerr.Unauthenticated("invalid password")
+		// The caller is signed in: a wrong password is a wrong field, not a lost session.
+		return connerr.InvalidArgument("invalid password")
 	}
 	return nil
 }
@@ -191,7 +192,7 @@ func (s *Server) ConfirmEnrollTOTP(ctx context.Context, in *connect.Request[v1.C
 
 	counter, valid, err := utilstotp.ValidateCodeCounter(secret, in.Msg.Code, time.Now())
 	if err != nil || !valid {
-		return nil, connerr.Unauthenticated("invalid TOTP code")
+		return nil, connerr.InvalidArgument("invalid TOTP code")
 	}
 	// The enrolment code is consumed like any other, so it cannot be replayed
 	// against VerifyTOTP inside the skew window.

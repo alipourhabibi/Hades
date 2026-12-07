@@ -174,7 +174,12 @@ func TestChangePasswordChecksTheOldOneAndEndsEverySession(t *testing.T) {
 		return err
 	}
 
-	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(change(badPassword, newPassword)))
+	// A wrong old password is a wrong field. Unauthenticated made the web app
+	// sign the user out, and the session must still be live after it.
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(change(badPassword, newPassword)))
+	still, err := f.env.DB.Session().GetByID(context.Background(), row.ID)
+	require.NoError(t, err)
+	assert.Nil(t, still.RevokedAt, "a wrong old password does not end the session")
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(change(goodPassword, "short")))
 	require.NoError(t, change(goodPassword, newPassword))
 

@@ -91,7 +91,27 @@ func TestBeginEnrollTOTPNeedsThePassword(t *testing.T) {
 	ctx := context.WithValue(context.Background(), constants.ContextKeyUser, alice)
 
 	_, err := f.srv.BeginEnrollTOTP(ctx, connect.NewRequest(&authv1.BeginEnrollTOTPRequest{Password: badPassword}))
-	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "a signed-in caller with a wrong password is not signed out")
+}
+
+// A signed-in caller who types a wrong password or code gets InvalidArgument,
+// so the web app does not sign them out. VerifyTOTP is the second login step,
+// the caller is not signed in yet, so it stays Unauthenticated.
+func TestTOTPWrongSecretsFromASignedInCallerAreInvalidArgument(t *testing.T) {
+	f := newAuthFixture(t)
+	alice := f.newUser(t, "alice", true)
+	ctx, _ := f.sessionCtx(t, alice)
+
+	_, err := f.srv.BeginEnrollTOTP(ctx, connect.NewRequest(&authv1.BeginEnrollTOTPRequest{Password: goodPassword}))
+	require.NoError(t, err)
+	_, err = f.srv.ConfirmEnrollTOTP(ctx, connect.NewRequest(&authv1.ConfirmEnrollTOTPRequest{Code: "000000"}))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "ConfirmEnrollTOTP wrong code")
+
+	e := f.enrol(t, f.newUser(t, "bob", true))
+	_, err = f.srv.DisableTOTP(e.ctx, connect.NewRequest(&authv1.DisableTOTPRequest{Password: badPassword}))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), "DisableTOTP wrong password")
+
+	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(f.verify(e.ctx, "not-a-code")), "VerifyTOTP wrong code")
 }
 
 // An enabled second factor cannot be replaced in one call.

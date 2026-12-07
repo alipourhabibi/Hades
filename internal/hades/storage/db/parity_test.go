@@ -21,11 +21,14 @@ import (
 	"github.com/alipourhabibi/Hades/config"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/apitoken"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/cirun"
 	commitpkg "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/commitdep"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/devicegrant"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/gitalyoplog"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/passwordreset"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/totpsecret"
+	"github.com/alipourhabibi/Hades/utils/connerr"
 )
 
 // Backend-parity tests.
@@ -963,6 +966,10 @@ func TestPasswordResetTokenIsSingleUse(t *testing.T) {
 		bob := mustUser(t, store, "bob", "bob@example.com")
 		expires := time.Now().Add(time.Hour).Truncate(time.Second).In(tehran)
 
+		_, err := resets.GetByTokenHash(ctx, "never-issued")
+		assert.ErrorIs(t, err, passwordreset.ErrNotFound, "an unknown token is a sentinel, not a driver error")
+		assert.ErrorIs(t, err, connerr.ErrNotFound)
+
 		require.NoError(t, resets.Create(ctx, alice.Id, "used", expires))
 		row, err := resets.GetByTokenHash(ctx, "used")
 		require.NoError(t, err)
@@ -1077,5 +1084,35 @@ func TestTOTPConsumeCounterOnlyMovesForward(t *testing.T) {
 		assert.Equal(t, int64(11), *row.LastUsedCounter)
 
 		assert.ErrorIs(t, secrets.ConsumeCounter(ctx, bob.Id, 1), totpsecret.ErrCodeAlreadyUsed)
+	})
+}
+
+// lint_ran and breaking_ran round-trip on both backends, and a retry of the
+// same push overwrites both. A NONE-preset push stores lint_ran false.
+func TestCIRunRecordsWhichChecksRan(t *testing.T) {
+	eachBackend(t, func(t *testing.T, store db.Store) {
+		ctx := context.Background()
+		alice := mustUser(t, store, "alice", "alice@example.com")
+		module := mustModule(t, store, "mymod", alice.Id, moduleVisibilityPublic)
+		runs := store.CIRun()
+
+		run, err := runs.Create(ctx, cirun.CreateParams{ModuleID: module.Id, CommitHash: "c1",
+			BreakingPassed: true, BreakingRan: true})
+		require.NoError(t, err)
+		assert.False(t, run.LintRan)
+		assert.False(t, run.LintPassed)
+		assert.True(t, run.BreakingRan)
+
+		run, err = runs.Create(ctx, cirun.CreateParams{ModuleID: module.Id, CommitHash: "c1",
+			LintPassed: true, LintRan: true})
+		require.NoError(t, err)
+		assert.True(t, run.LintRan)
+		assert.False(t, run.BreakingRan)
+
+		got, err := runs.GetByModuleAndCommit(ctx, module.Id, "c1")
+		require.NoError(t, err)
+		assert.True(t, got.LintRan)
+		assert.True(t, got.LintPassed)
+		assert.False(t, got.BreakingRan)
 	})
 }
