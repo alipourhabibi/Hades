@@ -26,6 +26,7 @@ type CreateParams struct {
 	LintPassed     bool
 	BreakingPassed bool
 	BreakingRan    bool
+	LintRan        bool
 	LintErrors     []string
 	BreakingErrors []string
 }

@@ -7,6 +7,7 @@ import (
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/internal/hades/bufyaml"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	moduledb "github.com/alipourhabibi/Hades/internal/hades/storage/db/module"
 	"github.com/alipourhabibi/Hades/internal/telemetry"
@@ -20,7 +21,7 @@ import (
 // generated from the module's current DB settings, so downloads always reflect
 // the latest registry configuration rather than whatever was stored in git.
 func injectBufYAML(files []*registryv1.File, m *registryv1.Module, registryHost string) []*registryv1.File {
-	generated := generateBufYAML(m, registryHost)
+	generated := bufyaml.Build(m.Name, registryHost, m.LintPreset, m.BreakingEnabled)
 	out := make([]*registryv1.File, 0, len(files)+1)
 	found := false
 	for _, f := range files {

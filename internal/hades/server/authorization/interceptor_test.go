@@ -292,7 +292,8 @@ func TestInterceptorRefusesARevokedOrExpiredToken(t *testing.T) {
 	g.mustRefuse(t, procProtected, expired, connect.CodeUnauthenticated)
 }
 
-// A deactivated account is refused on every procedure, Logout included.
+// A deactivated account is refused on every procedure except Logout, so the
+// user can still end their own session.
 func TestInterceptorRefusesADeactivatedAccount(t *testing.T) {
 	g := newGate(t, false)
 	bob := g.newUser(t, "bob", identityv1.UserState_USER_STATE_DEACTIVATED, true)
@@ -300,7 +301,7 @@ func TestInterceptorRefusesADeactivatedAccount(t *testing.T) {
 	pat, _ := g.newToken(t, bob, nil)
 
 	g.mustRefuse(t, procProtected, sess, connect.CodePermissionDenied)
-	g.mustRefuse(t, procLogout, sess, connect.CodePermissionDenied)
+	g.mustReach(t, procLogout, sess, bob.Id)
 	g.mustRefuse(t, procProtected, pat, connect.CodePermissionDenied)
 }
 

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	v1 "github.com/alipourhabibi/Hades/api/gen/api/auth/v1"
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
+	"github.com/alipourhabibi/Hades/internal/hades/storage/db/passwordreset"
 	"github.com/alipourhabibi/Hades/utils/clientip"
 	"github.com/alipourhabibi/Hades/utils/connerr"
 	utilscrypto "github.com/alipourhabibi/Hades/utils/crypto"
@@ -467,8 +469,14 @@ func (s *Server) ResetPassword(ctx context.Context, in *connect.Request[v1.Reset
 	}
 	hash := utilscrypto.HashToken(in.Msg.Token)
 	row, err := s.passwordResetStorage.GetByTokenHash(ctx, hash)
-	if err != nil {
+	if errors.Is(err, passwordreset.ErrNotFound) {
 		return nil, connerr.NotFound("invalid or expired token")
+	}
+	if err != nil {
+		// A storage failure is not a bad token. Saying so would send the user
+		// to request a new link that fails the same way.
+		s.logger.Error("failed to get password reset token", "error", err, "procedure", "ResetPassword")
+		return nil, connerr.FromDB(err)
 	}
 	if row.UsedAt != nil {
 		return nil, connerr.InvalidArgument("token already used")
@@ -534,7 +542,9 @@ func (s *Server) ChangePassword(ctx context.Context, in *connect.Request[v1.Chan
 		return nil, connerr.FromDB(err)
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(af.PasswordHash), []byte(in.Msg.OldPassword)); err != nil {
-		return nil, connerr.Unauthenticated("invalid password")
+		// The caller is signed in, so this is a wrong field, not a lost session.
+		// Unauthenticated here made the web app sign the user out.
+		return nil, connerr.InvalidArgument("invalid password")
 	}
 	minLen := s.authCfg.Password.MinLength
 	if minLen == 0 {

@@ -18,6 +18,7 @@ import (
 
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
+	"github.com/alipourhabibi/Hades/internal/hades/bufyaml"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/cirun"
 	commitdb "github.com/alipourhabibi/Hades/internal/hades/storage/db/commit"
@@ -66,9 +67,8 @@ type uploadWorkItem struct {
 // has no commit to key a record on.
 type ciResult struct {
 	// ran is false when lint did not run: switched off for the deployment, or
-	// the module uses the NONE preset. Then no record is written: a row
-	// claiming "passed" for checks that never executed would be worse than no
-	// row. So a NONE module's breaking result is not recorded either.
+	// the module uses the NONE preset. The record then says lint_ran false,
+	// and is written only when breaking ran.
 	ran bool
 	// breakingRan is false when the check did not run: the server config or
 	// the module turns it off, no checker is wired, or the previous commit has
@@ -446,7 +446,7 @@ func (h *Handler) Upload(ctx context.Context, req *registryv1.UploadRequest) ([]
 			prevDeps := func() []*registryv1.File {
 				return h.prevDepFiles(ctx, prevCommitID, depCommitIDs, depFiles)
 			}
-			checks, err = h.runProtoChecks(ctx, checksSpan, files, prevFiles, depFiles, prevDeps, lintPresetToRule(module[0].LintPreset), module[0].BreakingEnabled)
+			checks, err = h.runProtoChecks(ctx, checksSpan, files, prevFiles, depFiles, prevDeps, bufyaml.LintRule(module[0].LintPreset), module[0].BreakingEnabled)
 			if err != nil {
 				checksSpan.End()
 				return nil, err
@@ -585,11 +585,15 @@ func (h *Handler) Upload(ctx context.Context, req *registryv1.UploadRequest) ([]
 			// The CI record goes in with the commit rather than after it. It is
 			// the answer to "did this commit pass the checks", and a commit
 			// without one is exactly the gap that made GetCIRun always 404.
-			if h.ciRunDB != nil && wCopy.checks.ran {
+			// A push with the NONE lint preset runs no lint but may still run
+			// the breaking check, so the row goes in when either ran.
+			if h.ciRunDB != nil && (wCopy.checks.ran || wCopy.checks.breakingRan) {
 				if _, err := h.ciRunDB.Create(txCtx, cirun.CreateParams{
 					ModuleID:   wCopy.moduleId,
 					CommitHash: commitId,
-					LintPassed: true,
+					// A failed lint refuses the push, so lint that ran here passed.
+					LintPassed: wCopy.checks.ran,
+					LintRan:    wCopy.checks.ran,
 					// breaking_passed is true only when a comparison actually
 					// happened. Every row used to be (lint=1, breaking=1,
 					// ran=0): the registry asserted a check it had not run,
@@ -997,39 +1001,6 @@ func shortHash(hash string) string {
 		return hash[:12]
 	}
 	return hash
-}
-
-// generateBufYAML builds buf.yaml content from the module's current DB settings.
-func generateBufYAML(m *registryv1.Module, registryHost string) []byte {
-	bsrName := m.Name
-	if registryHost != "" {
-		bsrName = registryHost + "/" + m.Name
-	}
-	out := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\n", bsrName)
-	if rule := lintPresetToRule(m.LintPreset); rule != "" {
-		out += "lint:\n  use:\n    - " + rule + "\n"
-	}
-	if m.BreakingEnabled {
-		out += "breaking:\n  use:\n    - FILE\n"
-	}
-	return []byte(out)
-}
-
-// lintPresetToRule gives the buf lint category for a preset. NONE gives "",
-// which means the push runs no lint.
-func lintPresetToRule(p registryv1.LintPreset) string {
-	switch p {
-	case registryv1.LintPreset_LINT_PRESET_NONE:
-		return ""
-	case registryv1.LintPreset_LINT_PRESET_BASIC:
-		return "BASIC"
-	case registryv1.LintPreset_LINT_PRESET_MINIMAL:
-		return "MINIMAL"
-	case registryv1.LintPreset_LINT_PRESET_COMMENTS:
-		return "COMMENTS"
-	default:
-		return "DEFAULT"
-	}
 }
 
 // ensureBufYAML writes buf.yaml from DB settings into dir for lint/breaking checks.

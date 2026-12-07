@@ -8,7 +8,6 @@ package module
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 	identityv1 "github.com/alipourhabibi/Hades/api/gen/api/identity/v1"
 	registrypbv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1"
 	registryv1 "github.com/alipourhabibi/Hades/api/gen/api/registry/v1/registryv1connect"
+	"github.com/alipourhabibi/Hades/internal/hades/bufyaml"
 	"github.com/alipourhabibi/Hades/internal/hades/constants"
 	"github.com/alipourhabibi/Hades/internal/hades/server"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db"
@@ -298,21 +298,11 @@ func (s *Server) CreateModuleByName(ctx context.Context, in *connect.Request[reg
 	// Module we returned broke its own schema, and nothing checked.
 	defaultLabelName := in.Msg.DefaultBranch
 
-	bsrName := moduleFullName
-	if s.registryHost != "" {
-		bsrName = s.registryHost + "/" + moduleFullName
-	}
-	bufYAML := fmt.Sprintf("version: v2\nmodules:\n  - path: .\n    name: %s\n", bsrName)
-	if rule := lintPresetToRule(lintPreset); rule != "" {
-		bufYAML += "lint:\n  use:\n    - " + rule + "\n"
-	}
-	if breakingEnabled {
-		bufYAML += "breaking:\n  use:\n    - FILE\n"
-	}
+	bufYAML := bufyaml.Build(moduleFullName, s.registryHost, lintPreset, breakingEnabled)
 
 	initialFiles := []*registrypbv1.File{
 		{Path: "README.md", Content: []byte("")},
-		{Path: "buf.yaml", Content: []byte(bufYAML)},
+		{Path: "buf.yaml", Content: bufYAML},
 	}
 
 	// The seeded commit gets a real b5 digest, over the same file set a push
@@ -540,21 +530,4 @@ func (s *Server) UpdateModule(ctx context.Context, in *connect.Request[registryp
 	return &connect.Response[registrypbv1.UpdateModuleResponse]{
 		Msg: &registrypbv1.UpdateModuleResponse{Module: updated},
 	}, nil
-}
-
-// lintPresetToRule gives the buf lint category for a preset. NONE gives "",
-// which means no lint block.
-func lintPresetToRule(p registrypbv1.LintPreset) string {
-	switch p {
-	case registrypbv1.LintPreset_LINT_PRESET_NONE:
-		return ""
-	case registrypbv1.LintPreset_LINT_PRESET_BASIC:
-		return "BASIC"
-	case registrypbv1.LintPreset_LINT_PRESET_MINIMAL:
-		return "MINIMAL"
-	case registrypbv1.LintPreset_LINT_PRESET_COMMENTS:
-		return "COMMENTS"
-	default:
-		return "DEFAULT"
-	}
 }

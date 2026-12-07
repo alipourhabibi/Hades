@@ -114,6 +114,12 @@ var emailUnverifiedAllowed = map[string]bool{
 	"/hades.api.auth.v1.AuthenticationService/Logout":                  true,
 }
 
+// inactiveAllowed may be called by an account that is not active. Logout only
+// ends the caller's own credential, so a deactivated user can still sign out.
+var inactiveAllowed = map[string]bool{
+	"/hades.api.auth.v1.AuthenticationService/Logout": true,
+}
+
 // sessionOnlyProcedures require an interactive session (hds_sess_ token).
 // PATs are rejected because these operations affect account security state and
 // PATs are higher-risk credentials (CI logs, committed scripts, etc.).
@@ -468,6 +474,9 @@ func (s *Server) checkUserState(u *identityv1.User, procedure string) error {
 		// backfills it is what removes this case.
 		return nil
 	default:
+		if inactiveAllowed[procedure] {
+			return nil
+		}
 		s.logger.Warn("auth interceptor: rejected credential for inactive account",
 			"procedure", procedure, "user_id", u.Id, "state", u.State.String())
 		return connect.NewError(connect.CodePermissionDenied, errors.New("account is not active"))

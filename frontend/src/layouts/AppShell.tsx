@@ -84,6 +84,10 @@ const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     // cookie, which is a display value rather than a credential, is what this
     // browser has to go on; the server is the authority either way.
     setIsAuthenticated(isSignedIn());
+    // The store starts empty on a full reload. Fill it from the same cookie,
+    // so pages that read it (Edit Profile, settings) work after a reload.
+    // It runs after the first render, so the server and browser HTML match.
+    if (!useAuthStore.getState().username) useAuthStore.setState({ username: getUsername() });
   }, []);
 
   // Fetch current user on mount

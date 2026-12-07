@@ -13,9 +13,9 @@
 // though, so breaking_ran records which one a row represents.
 //
 // The lint_errors and breaking_errors fields exist for a future non-blocking
-// check mode and are empty today. No record is written at all when linting is
-// disabled for the deployment: a row claiming "passed" for checks that never
-// ran would be worse than no row.
+// check mode and are empty today. A record is written when lint or breaking
+// ran. No record is written when neither ran: a row for checks that never ran
+// says nothing. lint_ran and breaking_ran say which checks a row covers.
 
 syntax = "proto3";
 
@@ -36,7 +36,8 @@ message CIRun {
   string module_id = 2;
   // Git commit hash the run was executed against.
   string commit_hash = 3;
-  // True when no lint violations were found.
+  // True when lint ran and found no violations. False when lint did not run,
+  // which is the same value lint_ran carries.
   bool lint_passed = 4;
   // True when a breaking-change comparison ran against the previous commit and
   // found nothing. False when no comparison happened, which is the same value
@@ -56,6 +57,12 @@ message CIRun {
   // skipped was indistinguishable from one where it ran and passed, because
   // both recorded breaking_passed = true.
   bool breaking_ran = 9;
+  // True when lint actually ran.
+  //
+  // It is false when the module uses the NONE lint preset or the deployment
+  // has lint disabled. Rows written before this field read false: nothing
+  // recorded whether lint ran for them.
+  bool lint_ran = 10;
 }
 
 // GetCIRunRequest is the input for CIService.GetCIRun.

@@ -37,11 +37,11 @@ func (s *SQLiteCIRunStorage) GetByModuleAndCommit(ctx context.Context, moduleID,
 	var createdAt sqltypes.Time
 	var lintRaw, breakingRaw []byte
 	err := s.q(ctx).QueryRowContext(ctx, `
-SELECT id, module_id, commit_hash, lint_passed, breaking_passed, breaking_ran,
+SELECT id, module_id, commit_hash, lint_passed, breaking_passed, breaking_ran, lint_ran,
        COALESCE(lint_errors, '[]'), COALESCE(breaking_errors, '[]'), created_at
 FROM ci_runs WHERE module_id = ? AND commit_hash = ?`, moduleID, commitHash).Scan(
 		&run.Id, &run.ModuleId, &run.CommitHash,
-		&run.LintPassed, &run.BreakingPassed, &run.BreakingRan,
+		&run.LintPassed, &run.BreakingPassed, &run.BreakingRan, &run.LintRan,
 		&lintRaw, &breakingRaw, &createdAt,
 	)
 	if err != nil {
@@ -74,16 +74,17 @@ func (s *SQLiteCIRunStorage) Create(ctx context.Context, params cirun.CreatePara
 		return nil, fmt.Errorf("cirun: encode breaking_errors: %w", err)
 	}
 	_, err = s.q(ctx).ExecContext(ctx, `
-INSERT INTO ci_runs (module_id, commit_hash, lint_passed, breaking_passed, breaking_ran, lint_errors, breaking_errors)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO ci_runs (module_id, commit_hash, lint_passed, breaking_passed, breaking_ran, lint_ran, lint_errors, breaking_errors)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(module_id, commit_hash) DO UPDATE SET
   lint_passed = excluded.lint_passed,
   breaking_passed = excluded.breaking_passed,
   breaking_ran = excluded.breaking_ran,
+  lint_ran = excluded.lint_ran,
   lint_errors = excluded.lint_errors,
   breaking_errors = excluded.breaking_errors`,
 		moduleID, params.CommitHash, params.LintPassed, params.BreakingPassed,
-		params.BreakingRan, lintRaw, breakingRaw)
+		params.BreakingRan, params.LintRan, lintRaw, breakingRaw)
 	if err != nil {
 		return nil, err
 	}

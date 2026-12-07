@@ -3,11 +3,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/passwordreset"
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/txkeys"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,6 +46,9 @@ func (s *PasswordResetStorage) GetByTokenHash(ctx context.Context, tokenHash str
 		`SELECT id, user_id, token_hash, expires_at, used_at FROM password_resets WHERE token_hash = $1`,
 		tokenHash,
 	).Scan(&row.ID, &row.UserID, &row.TokenHash, &row.ExpiresAt, &row.UsedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, passwordreset.ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

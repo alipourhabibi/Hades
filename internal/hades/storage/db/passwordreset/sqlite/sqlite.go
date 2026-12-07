@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/alipourhabibi/Hades/internal/hades/storage/db/passwordreset"
@@ -44,6 +45,9 @@ func (s *SQLitePasswordResetStorage) GetByTokenHash(ctx context.Context, tokenHa
 	err := s.q(ctx).QueryRowContext(ctx,
 		`SELECT id, user_id, token_hash, expires_at, used_at FROM password_resets WHERE token_hash = ?`, tokenHash,
 	).Scan(&row.ID, &row.UserID, &row.TokenHash, &expiresAt, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, passwordreset.ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
